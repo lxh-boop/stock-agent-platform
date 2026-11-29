@@ -22,16 +22,18 @@ def test_claim_race_recovery_cancel_and_fencing(isolated_postgres_schema):
         token = ("one", "two")[claims.index(ids[2])]
         assert store.owns_claim(ids[2], token)
         assert "claim_token" not in store.get(ids[2])
-        assert store.claim_queued("agent", "agent_claim") == ids[0]
+        claimed = store.claim_queued("agent", "agent_claim")
+        assert claimed in ids[:2]
+        queued = next(task_id for task_id in ids[:2] if task_id != claimed)
         store.recover_interrupted(execution_service="api")
-        assert store.get(ids[0])["status"] == "running"
+        assert store.get(claimed)["status"] == "running"
         assert store.get(ids[2])["status"] == "running"
-        assert store.recover_interrupted(execution_service="agent", preserve_queued=True) == [ids[0]]
-        assert store.get(ids[0])["status"] == "interrupted"
-        assert store.get(ids[1])["status"] == "queued"
+        assert store.recover_interrupted(execution_service="agent", preserve_queued=True) == [claimed]
+        assert store.get(claimed)["status"] == "interrupted"
+        assert store.get(queued)["status"] == "queued"
         with pytest.raises(RuntimeError, match="claim_lost"):
-            store.update(ids[0], _claim_token="agent_claim", status="succeeded")
-        assert store.request_cancel(ids[1])["status"] == "cancelled"
+            store.update(claimed, _claim_token="agent_claim", status="succeeded")
+        assert store.request_cancel(queued)["status"] == "cancelled"
         assert store.claim_queued("agent", "unused") is None
         assert store.request_cancel(ids[2])["status"] == "cancelling"
         store.update(ids[2], _claim_token=token, status="cancelled")

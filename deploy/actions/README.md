@@ -102,3 +102,12 @@ https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deploymen
 https://docs.github.com/en/actions/reference/security/secure-use
 https://man.openbsd.org/sshd.8
 https://docs.docker.com/engine/install/linux-postinstall/
+
+
+## 微服务版（独立执行服务）
+
+原先安装的受限 SSH 入口只认识 deploy。必须先用正常 SSH 登录、从审核过的提交复制新版
+server_gateway.py 到 ~/.local/lib/stock-actions/server_gateway.py（保留旧文件备份）。
+不要重跑 install_gateway.py，也不需要重新生成公私钥。详细步骤见 docs/MICROSERVICES.md。
+新版工作流支持 operation=deploy-split、confirmation=DEPLOY-SPLIT；deploy 仍选择单体版。
+部署会保留 PostgreSQL/Neo4j 卷与账号目录，确认无活动任务后启动独立执行服务并逐个健康检查。

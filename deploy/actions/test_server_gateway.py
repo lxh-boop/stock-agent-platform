@@ -38,6 +38,20 @@ class GatewayTests(unittest.TestCase):
     def test_allow_deploy_pinned_sha_and_digest(self):
         self.assertEqual(g.parse_command("deploy " + "a" * 40 + " " + "b" * 64)[0], "deploy")
 
+    def test_allow_explicit_split_deployment(self):
+        self.assertEqual(g.parse_command("deploy-split " + "a" * 40 + " " + "b" * 64)[0], "deploy-split")
+
+    def test_split_compose_requires_overlay_and_keeps_project_and_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(g.Refused, "split_compose_missing"):
+                g.docker_compose(root, split=True)
+            (root / g.SPLIT_FILE).touch()
+            cmd = g.docker_compose(root, split=True)
+            self.assertIn(str(root / g.SPLIT_FILE), cmd)
+            self.assertEqual(cmd[cmd.index("-p") + 1], "stock_prod")
+            self.assertEqual(cmd[-1], str(g.APP / "deploy/server.env"))
+
     def test_reject_shell_and_scp(self):
         for value in ["", "bash", "check; id", "check $(id)", "scp -t /tmp/a", "deploy main digest", "deploy " + "a" * 39 + " " + "b" * 64]:
             with self.subTest(value=value), self.assertRaises(g.Refused):
