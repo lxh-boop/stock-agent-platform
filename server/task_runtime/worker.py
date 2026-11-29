@@ -98,6 +98,14 @@ def main() -> int:
     max_retries = int(task.get("max_retries") or 0)
     task_started_monotonic = time.monotonic()
     try:
+        if service != "api":
+            from database.repositories.auth_repository import AuthRepository
+            account = AuthRepository().get_account(str(task.get("owner_id") or ""))
+            if not account or not bool(account.get("is_active")):
+                store.update(args.task_id, status="failed", finished_at=utc_now(), progress=1,
+                    message="账号不存在或已禁用", error={"code": "inactive_task_owner"}, worker_pid=None)
+                store.add_event(args.task_id, "failed", {"code": "inactive_task_owner"})
+                return 1
         store.update(
             args.task_id,
             status="running",

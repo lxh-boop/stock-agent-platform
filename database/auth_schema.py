@@ -44,6 +44,7 @@ def ensure_auth_schema() -> None:
         if _READY:
             return
         with transaction(scoped=False) as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (836080807,))
             for ddl in _DDL:
                 conn.execute(ddl)
         _READY = True

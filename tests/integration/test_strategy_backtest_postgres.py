@@ -204,3 +204,62 @@ def test_real_personal_index_cache_and_market_snapshot():
     with user_scope(USERS[1]):
         with get_connection() as conn:
             assert conn.execute('SELECT to_regclass(%s) AS t',(user_schema(USERS[1])+'.backtest_index_cache',)).fetchone()['t'] is None
+
+
+def test_real_research_executor_survives_api_recovery(monkeypatch, tmp_path):
+    """Run a real subprocess consumer and backtest against the existing seeded fixture."""
+    import subprocess
+    import sys
+    import time
+    from database.repositories.auth_repository import AuthRepository
+    from server.api import tasks as api
+    from server.task_runtime.manager import TaskManager
+
+    owner = USERS[0]
+    auth = AuthRepository()
+    if not auth.get_account(owner):
+        auth.create_account(user_id=owner, display_name=owner, role="user", password_hash="fixture-only")
+    with get_connection(runtime=True) as conn:
+        conn.execute("DELETE FROM task_events WHERE task_id IN (SELECT task_id FROM task_runs WHERE owner_id=%s)", (owner,))
+        conn.execute("DELETE FROM task_runs WHERE owner_id=%s", (owner,))
+        conn.commit()
+    monkeypatch.setenv("STOCK_TASK_EXECUTION_MODE", "distributed")
+    monkeypatch.setenv("STOCK_USER_WORKSPACE_ROOT", str(tmp_path / "users"))
+    monkeypatch.setenv("STOCK_AGENT_MAX_CONCURRENT_TASKS", "200")
+    manager = TaskManager()
+    monkeypatch.setattr(api, "task_manager", manager)
+    with user_scope(owner):
+        task = BacktestService.submit(params(), request_id=str(uuid4()))
+    task_id = task["task_id"]
+    assert task["status"] == "queued" and task["execution_service"] == "research"
+    assert not manager.active_processes()
+    manager.recover_on_api_startup()
+    assert manager.store.get(task_id)["status"] == "queued"
+    env = dict(os.environ)
+    env.pop("STOCK_DATA_OWNER_ID", None)
+    with (tmp_path / "executor.log").open("w+") as log:
+        service = subprocess.Popen([sys.executable, "-u", "-m", "server.task_runtime.service", "--role", "research"],
+                                   cwd=Path(__file__).resolve().parents[2], env=env, stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + 50
+            while time.monotonic() < deadline:
+                current = manager.store.get(task_id)
+                if current["status"] in {"succeeded", "failed", "cancelled", "interrupted", "timed_out"}:
+                    break
+                if service.poll() is not None:
+                    break
+                time.sleep(0.2)
+            current = manager.store.get(task_id)
+            log.flush()
+            log.seek(0)
+            assert current["status"] == "succeeded", (current.get("error"), log.read()[-4000:])
+            assert current["result"]["metrics"]["final_equity"] == 13000
+            assert "claimed" in [event["event_type"] for event in manager.store.events(task_id)]
+            assert not manager.active_processes()
+        finally:
+            service.terminate()
+            try:
+                service.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                service.kill()
+                service.wait(timeout=10)

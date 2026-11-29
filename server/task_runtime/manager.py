@@ -188,7 +188,7 @@ class TaskManager:
             # A failed spawn cannot consume a concurrency slot forever.
             self.store.update(task_id, _claim_token=claim_token, status="failed", finished_at=utc_now(), progress=1,
                               message="Worker 启动失败", error={"code": type(exc).__name__}, worker_pid=None)
-            self.store.add_event(task_id, "worker_start_failed", {"code": type(exc).__name__})
+            self.store.add_event(task_id, "worker_start_failed", {"code": type(exc).__name__}, _claim_token=claim_token)
             return self.store.get(task_id)
         try:
             self.store.update(task_id, _claim_token=claim_token, worker_pid=int(process.pid))
@@ -356,14 +356,14 @@ class TaskManager:
                     current = self.store.get(task_id)
                     if current["status"] not in TERMINAL_STATUSES:
                         self.store.update(task_id, _claim_token=claim_token, status="cancelled", finished_at=utc_now(), progress=1, message="任务已取消", worker_pid=None)
-                        self.store.add_event(task_id, "cancelled", {"message": "任务进程已终止"})
+                        self.store.add_event(task_id, "cancelled", {"message": "任务进程已终止"}, _claim_token=claim_token)
                     return
                 if time.monotonic() - started > int(task.get("timeout_seconds") or 99600):
                     self._terminate_tree(process)
                     current = self.store.get(task_id)
                     if current["status"] not in TERMINAL_STATUSES:
                         self.store.update(task_id, _claim_token=claim_token, status="timed_out", finished_at=utc_now(), progress=1, message="任务执行超时", worker_pid=None)
-                        self.store.add_event(task_id, "timed_out", {"message": "任务超过服务端超时限制，进程已终止"})
+                        self.store.add_event(task_id, "timed_out", {"message": "任务超过服务端超时限制，进程已终止"}, _claim_token=claim_token)
                     return
                 time.sleep(0.5)
             current = self.store.get(task_id)
@@ -387,7 +387,7 @@ class TaskManager:
                     error=error_payload,
                     worker_pid=None,
                 )
-                self.store.add_event(task_id, "worker_exit", {"returncode": code})
+                self.store.add_event(task_id, "worker_exit", {"returncode": code}, _claim_token=claim_token)
         except Exception:
             # A disconnected monitor must not leave an unmanaged child running.
             self._terminate_tree(process)

@@ -147,6 +147,7 @@ class TaskStore:
             row = conn.execute("""UPDATE task_runs SET cancel_requested=1,
                 status=CASE WHEN status='queued' AND execution_service<>'api' THEN 'cancelled' ELSE 'cancelling' END,
                 finished_at=CASE WHEN status='queued' AND execution_service<>'api' THEN %s ELSE finished_at END,
+                progress=CASE WHEN status='queued' AND execution_service<>'api' THEN 1 ELSE progress END,
                 message=CASE WHEN status='queued' AND execution_service<>'api' THEN '排队任务已取消' ELSE '正在取消任务' END,
                 updated_at=%s
                 WHERE task_id=%s AND status IN ('queued','running','cancelling') RETURNING status""",
@@ -161,10 +162,10 @@ class TaskStore:
     def acknowledge(self, task_id: str) -> dict[str, Any]:
         return self.update(task_id, acknowledged_at=utc_now())
 
-    def add_event(self, task_id: str, event_type: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+    def add_event(self, task_id: str, event_type: str, data: dict[str, Any] | None = None, *, _claim_token: str = "") -> dict[str, Any]:
         now = utc_now()
         with self._connect() as conn:
-            token = self._worker_claim(task_id)
+            token = _claim_token or self._worker_claim(task_id)
             if token:
                 row = conn.execute(
                     """INSERT INTO task_events(task_id,event_type,data_json,created_at)
