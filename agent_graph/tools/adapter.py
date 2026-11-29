@@ -110,6 +110,16 @@ def wrap_tool_definition(
         properties.pop("user_id")
         input_schema["properties"] = properties
         input_schema["required"] = [v for v in input_schema.get("required", []) if v != "user_id"]
+    artifact_binding = bool(context.get("_harness_enabled")) and definition.name in {
+        "evidence.search_news", "evidence.search_rag"
+    } and "object_refs" in properties
+    if artifact_binding:
+        properties["portfolio_artifact_id"] = {
+            "type": "string",
+            "description": "可选：本轮持仓查询返回的 artifact_id，程序绑定持仓证券；与 object_refs 二选一。",
+        }
+        input_schema["properties"] = properties
+        input_schema["required"] = [v for v in input_schema.get("required", []) if v != "object_refs"]
     args_model = args_model_from_schema(definition.name, input_schema)
 
     def _execute(**kwargs: Any) -> dict[str, Any]:
@@ -126,6 +136,16 @@ def wrap_tool_definition(
                     raise PermissionError("authenticated_user_required")
             elif "user_id" in arguments and str(arguments["user_id"]) != str(context.get("user_id") or ""):
                 raise PermissionError("owner_mismatch")
+            if artifact_binding:
+                artifact_id = arguments.pop("portfolio_artifact_id", None)
+                if artifact_id:
+                    if arguments.get("object_refs"):
+                        raise ValueError("provide_object_refs_or_portfolio_artifact_not_both")
+                    from agent_graph.tools.artifact_tools import bind_portfolio_refs
+                    arguments["object_refs"] = bind_portfolio_refs(
+                        context, artifact_id, as_of_time=str(arguments.get("as_of_time") or ""))
+                elif not arguments.get("object_refs"):
+                    raise ValueError("object_refs_or_portfolio_artifact_required")
             raw = definition.execution_handler(arguments, dict(context))
             result = _normalize_raw_result(raw, definition.name)
         except Exception as exc:  # noqa: BLE001 - tool failures flow back to the agent loop
@@ -137,22 +157,29 @@ def wrap_tool_definition(
             }
         # Keep tool payloads compact for the LLM context window.
         if isinstance(result.get("data"), dict):
-            serialized = json.dumps(result["data"], ensure_ascii=False, default=str)
-            if len(serialized) > _MAX_RESULT_JSON:
-                original = result["data"]
-                reference = {}
-                if context.get("_harness_enabled") and definition.operation_type == OP_READ and result.get("success") is True:
-                    try:
-                        from agent_graph.tools.artifact_tools import save_large_result
-                        reference = save_large_result(context, definition, result)
-                    except Exception:
-                        result.setdefault("warnings", []).append("artifact_storage_unavailable")
+            original = result["data"]
+            large = len(json.dumps(result, ensure_ascii=False, default=str)) > _MAX_RESULT_JSON
+            portfolio = definition.name == "internal.portfolio.get_state"
+            reference = {}
+            if (large or portfolio) and context.get("_harness_enabled") and definition.operation_type == OP_READ and result.get("success") is True:
+                try:
+                    from agent_graph.tools.artifact_tools import save_large_result
+                    reference = save_large_result(context, definition, result)
+                except Exception:
+                    result["warnings"] = list(result.get("warnings") or []) + ["artifact_storage_unavailable"]
+            if large:
                 summary = {k: v for k, v in original.items() if isinstance(v, (bool, int, float)) or v is None}
                 summary["entity_refs"] = extract_entity_refs(original)[:8]
                 summary["available_fields"] = sorted(original)
                 summary.update(reference)
                 summary.update({"truncated": True, "note": "使用 read_artifact 按字段读取原始结果" if reference else "原始结果未能保存，不能推测缺失数据"})
-                result = {**result, "data": summary}
+                # Do not leak a second copy via top-level records/sources.
+                result = {"success": result.get("success"), "message": str(result.get("message") or "")[:600],
+                          "warnings": [str(v)[:200] for v in (result.get("warnings") or [])[:10]],
+                          "errors": [str(v)[:200] for v in (result.get("errors") or [])[:10]],
+                          "data": summary}
+            elif reference:
+                result = {**result, "data": {**original, **reference}}
         return result
 
     return StructuredTool.from_function(

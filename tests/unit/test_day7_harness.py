@@ -58,3 +58,64 @@ def test_runtime_records_business_failure_and_duration():
     message=ToolMessage(content='{"success":false,"errors":["unavailable"]}',tool_call_id="x")
     assert middleware.wrap_tool_call(request,lambda _: message) is message
     assert calls[0][3]["success"] is False and calls[0][-1]>=0
+
+
+def test_portfolio_artifact_binding_uses_authoritative_codes(monkeypatch):
+    import pytest
+    from agent_graph.tools import artifact_tools
+    from agent_graph.financial_graph.contracts import GraphNodeKind, GraphRef
+
+    seen = []
+    def resolve(code, as_of_time=""):
+        seen.append((code, as_of_time))
+        return GraphRef(graph_id="financial_graph", node_id="cn:security:sse:" + code,
+                        node_kind=GraphNodeKind.OBJECT, role="focus")
+    provider = SimpleNamespace(identity=SimpleNamespace(require_one=resolve),
+                               provider_symbol=lambda ref: ref.node_id.rsplit(":", 1)[-1])
+    context = {"user_id": "alice", "session_id": "s", "run_id": "r", "_provider": provider}
+    artifact = {"content": {"provenance": {"producer_id": "internal.portfolio.get_state", "run_id": "r"},
+                            "result": {"success": True, "data": {"portfolio_positions": [
+                                {"stock_code": "600519.SH"}, {"stock_code": "000001.SZ"},
+                                {"stock_code": "600519"}]}}}}
+    monkeypatch.setattr(artifact_tools, "scoped_artifact", lambda context, artifact_id: artifact)
+    refs = artifact_tools.bind_portfolio_refs(context, "artifact_123", as_of_time="2025-01-01")
+    assert len(refs) == 2
+    assert seen == [("600519", "2025-01-01"), ("000001", "2025-01-01")]
+    artifact["content"]["provenance"]["run_id"] = "old"
+    with pytest.raises(ValueError, match="current_run"):
+        artifact_tools.bind_portfolio_refs(context, "artifact_123")
+
+
+def test_artifact_storage_scope_expiry_and_hash(tmp_path, monkeypatch):
+    import json
+    from agent_graph.runtime import artifacts
+    artifact = artifacts.build_artifact_from_result(user_id="alice", run_id="r",
+        conversation_id="s", producer_id="unit.test",
+        result={"success": True, "data": {"positions": [1, 2]}}, trade_date="20250101")
+    rows = {}
+    def upsert(row):
+        rows[row["artifact_id"]] = row
+    store = artifacts.ArtifactStore.__new__(artifacts.ArtifactStore)
+    store.output_dir = tmp_path
+    store.repo = SimpleNamespace(
+        store=SimpleNamespace(get=lambda table, where: {"run_id": "r"} if table == "agent_runs" else rows.get(where["artifact_id"])),
+        upsert_artifact=upsert,
+        _decode_runtime_record=lambda table, row: row,
+    )
+    monkeypatch.setattr(artifacts, "maybe_prune_expired_artifact_payloads", lambda root: None)
+    stored = store.save(artifact)
+    ident = stored["artifact_id"]
+    assert store.read_scoped(ident, user_id="alice", conversation_id="s")["content"]["result"]["data"]["positions"] == [1, 2]
+    assert store.read_scoped(ident, user_id="bob", conversation_id="s") is None
+    assert store.read_scoped(ident, user_id="alice", conversation_id="other") is None
+    row = rows[ident]
+    valid_expiry = row["expires_at"]
+    row["expires_at"] = "2000-01-01 00:00:00"
+    assert store.read_scoped(ident, user_id="alice", conversation_id="s") is None
+    row["expires_at"] = valid_expiry
+    from pathlib import Path
+    path = Path(stored["path"])
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["content"]["result"]["data"]["positions"] = [99]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert store.read_scoped(ident, user_id="alice", conversation_id="s") is None

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from langchain_core.tools import StructuredTool
@@ -12,13 +13,62 @@ from agent_graph.runtime.artifacts import ArtifactStore, save_tool_result_artifa
 MAX_PAGE_CHARS = 16000
 
 
-def scoped_result(context: dict, artifact_id: str) -> dict:
+def scoped_artifact(context: dict, artifact_id: str) -> dict:
     store = ArtifactStore(db_path=context.get("db_path"), output_dir=context.get("output_dir"))
     artifact = store.read_scoped(artifact_id, user_id=str(context.get("user_id") or ""),
         conversation_id=str(context.get("session_id") or ""), run_id=str(context.get("run_id") or ""))
     if not artifact:
         raise ValueError("artifact_unavailable_or_forbidden")
-    return dict(artifact.get("content", {}).get("result") or {})
+    return artifact
+
+
+def scoped_result(context: dict, artifact_id: str) -> dict:
+    return dict(scoped_artifact(context, artifact_id).get("content", {}).get("result") or {})
+
+
+def bind_portfolio_refs(context: dict, artifact_id: str, *, as_of_time: str = "") -> list[dict]:
+    """Resolve a current-run portfolio snapshot into authoritative GraphRefs.
+
+    No model-generated stock list, SQL, filesystem path or arbitrary field
+    selector participates in this business binding.
+    """
+    from agent_graph.financial_graph.contracts import GraphNodeKind
+
+    artifact = scoped_artifact(context, artifact_id)
+    content = artifact.get("content") or {}
+    provenance = content.get("provenance") or {}
+    if (provenance.get("producer_id") != "internal.portfolio.get_state"
+            or provenance.get("run_id") != str(context.get("run_id") or "")):
+        raise ValueError("current_run_portfolio_artifact_required")
+    result = content.get("result") or {}
+    data = result.get("data") or {}
+    positions = data.get("portfolio_positions")
+    if result.get("success") is not True or not isinstance(positions, list):
+        raise ValueError("invalid_portfolio_artifact_contract")
+    codes: list[str] = []
+    for row in positions:
+        if not isinstance(row, dict):
+            raise ValueError("invalid_portfolio_position")
+        code = str(row.get("stock_code") or row.get("code") or "").strip().upper()
+        if not re.fullmatch(r"[0-9]{6}(?:\.(?:SH|SZ|BJ))?", code):
+            raise ValueError("portfolio_position_code_invalid")
+        code = code.split(".")[0]
+        if code not in codes:
+            codes.append(code)
+    if not codes:
+        raise ValueError("portfolio_empty")
+    if len(codes) > 20:
+        raise ValueError("portfolio_binding_exceeds_20_entities_select_subset")
+    provider = context.get("_provider")
+    if provider is None:
+        raise ValueError("graph_provider_unavailable")
+    refs = []
+    for code in codes:
+        ref = provider.identity.require_one(code, as_of_time=as_of_time)
+        if ref.node_kind != GraphNodeKind.OBJECT or provider.provider_symbol(ref) != code:
+            raise ValueError("portfolio_identity_mismatch")
+        refs.append(ref.to_dict())
+    return refs
 
 
 def page_result(result: dict, field: str = "", offset: int = 0, limit: int = 10) -> dict:

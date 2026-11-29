@@ -80,6 +80,7 @@ def build_agent_graph(
     if external_warnings:
         run_meta.setdefault("warnings", []).extend(external_warnings)
     harness_enabled = bool(resources.context.get("_harness_enabled"))
+    resources.context["_harness_warnings"] = run_meta.setdefault("warnings", [])
     if harness_enabled:
         tools.append(build_artifact_tool(resources.context))
         tools.append(discovery_tool(tools.copy()))

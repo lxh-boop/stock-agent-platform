@@ -154,6 +154,10 @@ class HarnessMiddleware(AgentMiddleware):
         tools = list(request.tools)
         if closing:
             tools = []
+            warnings = self.context.get("_harness_warnings")
+            message = "已到达本轮调用预算边界，停止新增工具；请核对仍缺失的证据。"
+            if isinstance(warnings, list) and message not in warnings:
+                warnings.append(message)
         elif self.dynamic:
             tools = selected_for_messages(messages, tools, self.limit)
         tracer = self.context.get("_tracer")
