@@ -268,8 +268,20 @@ def test_strategy_workspace_mobile_keeps_cards_and_report_inside_viewport(worksp
     card.get_by_role('button', name='详情', exact=True).click()
     drawer = page.get_by_role('dialog')
     expect(drawer).to_contain_text('下面展示的是旧版本报告')
+    # Ant Design's drawer is animated. Visibility alone does not mean the
+    # transition has settled; wait for its final bounds, with subpixel tolerance.
+    page.wait_for_function("""() => {
+        const dialog = document.querySelector('[role="dialog"]');
+        if (!dialog) return false;
+        const rect = dialog.getBoundingClientRect();
+        const tolerance = 0.1;
+        return rect.width > 0 && rect.left >= -tolerance
+            && rect.right <= window.innerWidth + tolerance
+            && rect.width <= window.innerWidth + tolerance;
+    }""")
     box = drawer.bounding_box()
-    assert box and box['width'] <= 390
+    assert box and box['x'] >= -0.1 and box['x'] + box['width'] <= 390.1
+    assert box['width'] <= 390.1
     drawer.get_by_role('tab', name='逐日持仓', exact=True).click()
     expect(drawer).to_contain_text('000001')
     page.screenshot(path='browser-results/strategy-workspace-mobile-report.png', full_page=True)
