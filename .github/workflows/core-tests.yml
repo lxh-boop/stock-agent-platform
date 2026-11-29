@@ -39,6 +39,21 @@ jobs:
       - name: 编译检查
         run: python -m compileall -q agent_graph application server core database rag portfolio pipelines strategies scheduler tools
 
+      - name: Day7 Agent 评估器单测
+        run: python -m pytest -q tests/unit/test_agent_eval_baseline.py
+
+      - name: Day7 Agent 离线回归评估
+        run: python scripts/evaluate/run_agent_baseline.py --output-dir outputs/agent_eval/ci
+
+      - name: 保存离线评估报告
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-offline-regression-${{ github.sha }}
+          path: outputs/agent_eval/ci/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: 引擎与写路径单测（离线）
         run: >-
           python -m pytest -q
