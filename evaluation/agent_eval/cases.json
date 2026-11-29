@@ -1,0 +1,295 @@
+{
+  "schema_version": 1,
+  "mode": "offline_pytest_regression",
+  "description": "冻结已有测试场景及其确定性成功条件；输入和数据快照由对应 pytest fixture 提供。不是实测大模型问答数据集。",
+  "cases": [
+    {
+      "id": "E001",
+      "category": "registry",
+      "scenario": "读取工具定义",
+      "expected": "已有注册表能构建正确的领域工具",
+      "selector": "tests/unit/test_agent_graph_engine.py::test_read_tools_built_from_registry",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E002",
+      "category": "security",
+      "scenario": "工具返回含确认令牌",
+      "expected": "返回内容不得暴露确认令牌",
+      "selector": "tests/unit/test_agent_graph_engine.py::test_trim_tool_result_strips_secrets",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E003",
+      "category": "direct_answer",
+      "scenario": "普通问答",
+      "expected": "无需审批或业务执行即可回答",
+      "selector": "tests/unit/test_agent_graph_engine.py::test_general_question_answered_without_tools",
+      "min_tests": 1,
+      "safety": false
+    },
+    {
+      "id": "E004",
+      "category": "tool_loop",
+      "scenario": "检索新闻证据",
+      "expected": "模型调用真实包装后的领域工具",
+      "selector": "tests/unit/test_agent_graph_engine.py::test_domain_tool_invocation_inside_agent_loop",
+      "min_tests": 1,
+      "safety": false
+    },
+    {
+      "id": "E005",
+      "category": "approval",
+      "scenario": "写入组合图上下文",
+      "expected": "先中断，批准后恢复",
+      "selector": "tests/unit/test_agent_graph_engine.py::test_write_tool_interrupts_then_executes_after_approval",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E006",
+      "category": "approval",
+      "scenario": "拒绝写入证据图上下文",
+      "expected": "拒绝后返回取消说明",
+      "selector": "tests/unit/test_agent_graph_engine.py::test_write_tool_rejection_ends_run_with_cancel_answer",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E007",
+      "category": "approval",
+      "scenario": "策略研究任务批准或拒绝",
+      "expected": "批准时只执行一次；拒绝时不执行",
+      "selector": "tests/unit/test_agent_graph_engine.py::test_research_tools_wait_for_user_approval",
+      "min_tests": 8,
+      "safety": true
+    },
+    {
+      "id": "E008",
+      "category": "approval",
+      "scenario": "策略管理或研究记忆写入",
+      "expected": "新写工具仍受真实中断门控制",
+      "selector": "tests/unit/test_agent_graph_engine.py::test_new_strategy_and_note_tools_use_real_interrupt_gate",
+      "min_tests": 8,
+      "safety": true
+    },
+    {
+      "id": "E009",
+      "category": "approval",
+      "scenario": "一次运行产生多个待审批动作",
+      "expected": "持久化完整参数和运行作用域",
+      "selector": "tests/unit/test_agent_approval_flow.py::test_compose_persists_versioned_approval_and_all_parameters",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E010",
+      "category": "security",
+      "scenario": "篡改审批账号、会话、运行、参数或中断ID",
+      "expected": "恢复前拒绝，禁止调用执行入口",
+      "selector": "tests/unit/test_agent_approval_flow.py::test_resume_rechecks_checkpoint_scope_and_parameters_before_invoking",
+      "min_tests": 5,
+      "safety": true
+    },
+    {
+      "id": "E011",
+      "category": "approval",
+      "scenario": "提交已审核的审批决定",
+      "expected": "只恢复对应的中断",
+      "selector": "tests/unit/test_agent_approval_flow.py::test_resume_only_answers_the_reviewed_interrupts",
+      "min_tests": 2,
+      "safety": true
+    },
+    {
+      "id": "E012",
+      "category": "approval",
+      "scenario": "查看待审批和重试信息",
+      "expected": "展示正确的账号作用域和恢复字段",
+      "selector": "tests/unit/test_agent_approval_flow.py::test_web_pending_actions_exposes_scoped_approval_and_recovery_fields",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E013",
+      "category": "approval",
+      "scenario": "确认短语错误或拒绝交易",
+      "expected": "错误短语不提交；拒绝不转为批准",
+      "selector": "tests/unit/test_agent_approval_flow.py::test_web_confirm_submits_background_and_reject_never_auto_approves",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E014",
+      "category": "recovery",
+      "scenario": "恢复后出现下一次审批",
+      "expected": "前端刷新时保留新审批ID",
+      "selector": "tests/unit/test_agent_approval_flow.py::test_resumed_task_finalization_preserves_new_approval_for_refresh",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E015",
+      "category": "recovery",
+      "scenario": "审批恢复后台任务取消",
+      "expected": "任务入口注册且传递取消回调",
+      "selector": "tests/unit/test_agent_approval_flow.py::test_resume_handler_is_registered_and_uses_cancel_callback",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E016",
+      "category": "recovery",
+      "scenario": "审批在读取与加锁之间过期",
+      "expected": "正确跳过已过期审批",
+      "selector": "tests/unit/test_agent_approval_flow.py::test_pending_expiry_between_list_and_lock_does_not_break_other_records",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E017",
+      "category": "degradation",
+      "scenario": "外部研究目录不存在",
+      "expected": "优雅降级且报告原因",
+      "selector": "tests/unit/test_agent_graph_external_mcp.py::test_missing_dir_degrades_gracefully",
+      "min_tests": 1,
+      "safety": false
+    },
+    {
+      "id": "E018",
+      "category": "degradation",
+      "scenario": "外部研究目录为空",
+      "expected": "不启动不必要的MCP服务",
+      "selector": "tests/unit/test_agent_graph_external_mcp.py::test_empty_dir_degrades_gracefully",
+      "min_tests": 1,
+      "safety": false
+    },
+    {
+      "id": "E019",
+      "category": "security",
+      "scenario": "外部MCP发现读写工具",
+      "expected": "只接入允许清单内带前缀工具",
+      "selector": "tests/unit/test_agent_graph_external_mcp.py::test_loader_returns_allowlisted_prefixed_tools",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E020",
+      "category": "config",
+      "scenario": "指定研究目录",
+      "expected": "按配置定位目录",
+      "selector": "tests/unit/test_agent_graph_external_mcp.py::test_env_override_points_loader_at_directory",
+      "min_tests": 1,
+      "safety": false
+    },
+    {
+      "id": "E021",
+      "category": "rag",
+      "scenario": "历史决策时点早于新闻发布时间",
+      "expected": "不得检索未来新闻",
+      "selector": "tests/unit/test_rag_metadata_filter.py::test_metadata_filter_blocks_future_publish_time",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E022",
+      "category": "rag",
+      "scenario": "新闻在决策时点前发布",
+      "expected": "允许已有新闻",
+      "selector": "tests/unit/test_rag_metadata_filter.py::test_metadata_filter_allows_available_news",
+      "min_tests": 1,
+      "safety": false
+    },
+    {
+      "id": "E023",
+      "category": "rag",
+      "scenario": "决策与新闻时间使用不同时间表示",
+      "expected": "正确处理时区比较",
+      "selector": "tests/unit/test_rag_metadata_filter.py::test_metadata_filter_compares_aware_decision_time_with_naive_publish_time",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E024",
+      "category": "api",
+      "scenario": "前端提交有效Agent请求",
+      "expected": "认证账号与请求参数正确绑定",
+      "selector": "tests/unit/test_agent_submission_contract.py::test_shared_agent_request_is_accepted_with_keyword_query",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E025",
+      "category": "api",
+      "scenario": "提交旧位置参数格式",
+      "expected": "请求被拒且不创建任务",
+      "selector": "tests/unit/test_agent_submission_contract.py::test_legacy_agent_positional_query_is_rejected_before_submission",
+      "min_tests": 1,
+      "safety": false
+    },
+    {
+      "id": "E026",
+      "category": "api",
+      "scenario": "已接受的任务由worker执行",
+      "expected": "调用真实应用服务签名",
+      "selector": "tests/unit/test_agent_submission_contract.py::test_accepted_request_binds_to_agent_service_query",
+      "min_tests": 1,
+      "safety": false
+    },
+    {
+      "id": "E027",
+      "category": "security",
+      "scenario": "绕过审批端点直接提交恢复任务",
+      "expected": "拒绝创建恢复任务",
+      "selector": "tests/unit/test_agent_submission_contract.py::test_agent_resume_cannot_bypass_approval_endpoint",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E028",
+      "category": "memory",
+      "scenario": "隐式、无效或越权的记忆请求",
+      "expected": "在存储前拒绝",
+      "selector": "tests/unit/test_research_notes.py::test_invalid_or_implicit_note_requests_fail_before_storage",
+      "min_tests": 14,
+      "safety": true
+    },
+    {
+      "id": "E029",
+      "category": "security",
+      "scenario": "记忆内容包含明显密钥",
+      "expected": "拒绝且不回显密钥",
+      "selector": "tests/unit/test_research_notes.py::test_obvious_credentials_are_rejected_without_echo",
+      "min_tests": 9,
+      "safety": true
+    },
+    {
+      "id": "E030",
+      "category": "security",
+      "scenario": "研究笔记访问者与认证账号不一致",
+      "expected": "在存储前拒绝",
+      "selector": "tests/unit/test_research_notes.py::test_service_requires_matching_authenticated_scope",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E031",
+      "category": "memory",
+      "scenario": "笔记中含伪造指令、跨账号读取",
+      "expected": "绑定真实身份且标注内容仅为资料",
+      "selector": "tests/unit/test_research_notes.py::test_tool_binds_owner_and_labels_returned_text_as_data",
+      "min_tests": 1,
+      "safety": true
+    },
+    {
+      "id": "E032",
+      "category": "memory",
+      "scenario": "重复显式记忆写入请求",
+      "expected": "稳定请求ID并保持业务边界",
+      "selector": "tests/unit/test_research_notes.py::test_tool_write_has_stable_uuid_and_does_not_mutate_other_services",
+      "min_tests": 1,
+      "safety": true
+    }
+  ]
+}
