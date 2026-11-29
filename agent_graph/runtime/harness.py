@@ -1,0 +1,224 @@
+"""Single-agent middleware: tool discovery, bounded execution, and real telemetry.
+
+The full admitted tool registry is still registered with LangChain. Dynamic
+selection changes the schemas exposed to the model, not the approval policy.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from datetime import datetime
+import json
+import os
+import re
+from time import perf_counter
+from typing import Any
+
+from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware, ToolCallLimitMiddleware
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.tools import StructuredTool
+from langgraph.errors import GraphBubbleUp
+from pydantic import BaseModel, Field
+
+GROUPS = (
+    (("持仓", "仓位", "组合", "账户", "资金", "余额", "风险", "portfolio", "position", "cash", "risk"),
+     ("portfolio", "account", "risk_analyzer", "profile", "preview_", "confirm_pending")),
+    (("新闻", "公告", "舆情", "证据", "rag", "news", "公告", "研报"),
+     ("evidence_", "entity_resolve", "research_docs_")),
+    (("回测", "因子", "策略", "收益", "回撤", "backtest", "factor", "strategy"),
+     ("backtest", "factor", "strategy", "screen_stock_pool", "model_get_metrics")),
+    (("预测", "推荐", "排名", "股票", "行情", "prediction", "ranking", "stock"),
+     ("prediction", "ranking", "entity_resolve", "model_get_metrics")),
+    (("供应链", "关系", "图谱", "路径", "供应商", "relationship", "graph"),
+     ("graph_relations", "entity_resolve", "evidence_")),
+    (("记住", "忘记", "笔记", "偏好", "memory", "note"),
+     ("research_notes", "save_memory", "profile")),
+    (("文档", "研报", "文件", "pdf", "document", "research_docs"),
+     ("research_docs_", "evidence_search_rag")),
+    (("审批", "确认", "批准", "交易", "买入", "卖出", "调仓", "approve", "trade"),
+     ("preview_", "confirm_pending", "portfolio", "account")),
+)
+ALWAYS = {"search_tools", "read_artifact"}
+
+
+def configured_int(name: str, default: int, upper: int) -> int:
+    try:
+        return max(1, min(upper, int(os.getenv(name, str(default)))))
+    except (ValueError, TypeError):
+        return default
+
+
+def select_names(query: str, tools: list[Any], limit: int = 10) -> list[str]:
+    q = str(query or "").lower()
+    scores: dict[str, int] = {}
+    for tool in tools:
+        name = str(tool.name)
+        if name in ALWAYS:
+            continue
+        score = 100 if name.lower() in q else 0
+        for words, prefixes in GROUPS:
+            if any(word in q for word in words) and any(p in name for p in prefixes):
+                score += 10
+        # Exact English tool-name components are useful when a model searches.
+        score += sum(1 for word in re.findall(r"[a-z0-9]{3,}", q)
+                     if word in name.lower().split("_"))
+        if score:
+            scores[name] = score
+    return sorted(scores, key=lambda name: (-scores[name], name))[:limit]
+
+
+def message_payload(message: Any) -> dict[str, Any]:
+    content = getattr(message, "content", None)
+    if isinstance(content, str):
+        try:
+            content = json.loads(content)
+        except (ValueError, TypeError):
+            content = None
+    if isinstance(content, dict):
+        return content
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                try:
+                    candidate = json.loads(part["text"])
+                    if isinstance(candidate, dict):
+                        return candidate
+                except ValueError:
+                    continue
+    return {}
+
+
+def discovery_tool(catalog: list[Any]) -> StructuredTool:
+    class SearchArgs(BaseModel):
+        query: str = Field(description="需要的业务能力、工具名或领域关键词")
+
+    def search(query: str) -> dict:
+        names = select_names(query, catalog, 12)
+        # No match is not proof that no tool exists. Return the registered names,
+        # then let the next request choose from a bounded set of names.
+        if not names:
+            names = [t.name for t in catalog if t.name not in ALWAYS][:12]
+        return {"success": True, "discovered_tools": names,
+                "catalog": [{"name": t.name, "description": str(t.description)[:180]}
+                            for t in catalog if t.name in names],
+                "note": "下一轮将提供这些工具的完整参数定义；写操作仍需原审批。"}
+
+    return StructuredTool.from_function(func=search, name="search_tools",
+        description="按业务需求发现当前系统已注册工具；所需工具未加载时先搜索，不授予任何权限。",
+        args_schema=SearchArgs)
+
+
+def selected_for_messages(messages: list[Any], tools: list[Any], limit: int) -> list[Any]:
+    query = next((str(m.content) for m in reversed(messages) if isinstance(m, HumanMessage)), "")
+    query = query.split("用户请求：")[-1]
+    names = {t.name for t in tools}
+    requested = {str(c.get("id")): str(c.get("name")) for m in messages
+                 if isinstance(m, AIMessage) for c in m.tool_calls}
+    # Trust discovery output only if tied to an actual search_tools request;
+    # a news document cannot nominate a tool by embedding a JSON instruction.
+    latest_discovered: list[str] = []
+    for m in messages:
+        if isinstance(m, ToolMessage) and requested.get(str(m.tool_call_id)) == "search_tools":
+            latest_discovered = [str(n) for n in message_payload(m).get("discovered_tools", [])
+                                 if str(n) in names]
+    recent = [n for n in requested.values() if n in names and n not in ALWAYS]
+    chosen = list(dict.fromkeys(latest_discovered + select_names(query, tools, limit) + recent[-4:]))
+    if not chosen and not re.fullmatch(r"(?:用户请求：)?(?:你好|您好|hi|hello|谢谢|感谢)[！!。.\s]*", query.strip(), re.I):
+        # Low-confidence requests retain a small useful entry set; search_tools
+        # remains available for any omitted capability.
+        chosen = [t.name for t in tools if any(s in t.name for s in
+                  ("entity_resolve", "portfolio_get_state", "ranking_get_latest", "backtest_catalog"))]
+    allowed = set(chosen[:limit]) | ALWAYS
+    return [t for t in tools if t.name in allowed]
+
+
+def _now() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+class HarnessMiddleware(AgentMiddleware):
+    def __init__(self, context: dict[str, Any], *, dynamic: bool = True):
+        super().__init__()
+        self.context = context
+        self.dynamic = dynamic
+        self.limit = configured_int("STOCK_AGENT_TOOL_CANDIDATES", 10, 40)
+        self.model_limit = configured_int("STOCK_AGENT_MODEL_LIMIT", 20, 80)
+        self.tool_limit = configured_int("STOCK_AGENT_TOOL_LIMIT", 30, 100)
+
+    def wrap_model_call(self, request, handler):
+        messages = list(request.state.get("messages") or [])
+        ai = [m for m in messages if isinstance(m, AIMessage)]
+        count = sum(len(m.tool_calls) for m in ai)
+        # Reserve the final model call for a no-tools answer. The framework's
+        # checkpoint-backed limits below remain the hard guard.
+        closing = count >= self.tool_limit or len(ai) >= self.model_limit - 1
+        tools = list(request.tools)
+        if closing:
+            tools = []
+        elif self.dynamic:
+            tools = selected_for_messages(messages, tools, self.limit)
+        tracer = self.context.get("_tracer")
+        start = perf_counter()
+        try:
+            response = handler(request.override(tools=tools))
+        except Exception as exc:
+            if tracer is not None:
+                tracer.record_model_call(duration_ms=(perf_counter()-start)*1000,
+                    usage=None, success=False, offered=len(tools), error_type=type(exc).__name__,
+                    model_name=str(getattr(request.model, "model_name", "") or ""))
+            raise
+        if tracer is not None:
+            usage = next((getattr(m, "usage_metadata", None) for m in response.result
+                          if isinstance(m, AIMessage)), None)
+            tracer.record_model_call(duration_ms=(perf_counter()-start)*1000,
+                usage=usage, success=True, offered=len(tools),
+                model_name=str(getattr(request.model, "model_name", "") or ""))
+        return response
+
+    def wrap_tool_call(self, request, handler):
+        call = request.tool_call
+        name, ident = str(call.get("name") or ""), str(call.get("id") or "")
+        args = dict(call.get("args") or {})
+        owner = str(self.context.get("user_id") or "")
+        tracer = self.context.get("_tracer")
+        started, tick = _now(), perf_counter()
+        if "user_id" in args and str(args["user_id"]) != owner:
+            return ToolMessage(content=json.dumps({"success": False, "error_type": "owner_mismatch"}),
+                               tool_call_id=ident, name=name, status="error")
+        try:
+            result = handler(request)
+        except GraphBubbleUp:
+            # An interrupt is not a failed or executed business operation.
+            raise
+        except Exception as exc:
+            if tracer is not None:
+                tracer.record_live_tool(name, ident, args, {"success": False, "errors": [type(exc).__name__]},
+                                        started, _now(), perf_counter()-tick)
+            raise
+        if tracer is not None:
+            payload = message_payload(result)
+            status = getattr(result, "status", None)
+            # Transport success is not proof of business success.
+            if status == "error":
+                payload = {**payload, "success": False}
+            if "success" not in payload:
+                payload = {"success": None, "message": "business_status_unavailable"}
+            # Only structured summary fields are recorded; never persist raw
+            # external document text or personal notes a second time.
+            tracer.record_live_tool(name, ident, args, payload, started, _now(), perf_counter()-tick)
+        return result
+
+
+def build_runtime_middleware(context: dict[str, Any], *, persisted: bool) -> list[Any]:
+    def bounds(value: int) -> dict:
+        # thread_id is per user/session/run, not the multi-turn chat session.
+        return {"thread_limit": value, "run_limit": value} if persisted else {"run_limit": value}
+    model_limit = configured_int("STOCK_AGENT_MODEL_LIMIT", 20, 80)
+    tool_limit = configured_int("STOCK_AGENT_TOOL_LIMIT", 30, 100)
+    search_limit = configured_int("STOCK_AGENT_SEARCH_LIMIT", 5, 30)
+    return [
+        ModelCallLimitMiddleware(**bounds(model_limit), exit_behavior="error"),
+        ToolCallLimitMiddleware(**bounds(tool_limit), exit_behavior="continue"),
+        *[ToolCallLimitMiddleware(tool_name=name, **bounds(search_limit), exit_behavior="continue")
+          for name in ("evidence_search_news", "evidence_search_rag", "search_tools")],
+        HarnessMiddleware(context, dynamic=os.getenv("STOCK_AGENT_DYNAMIC_TOOLS", "1") != "0"),
+    ]

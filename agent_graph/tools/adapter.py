@@ -16,7 +16,8 @@ from typing import Any
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field, create_model
 
-from agent_graph.toolbox.contracts import ToolDefinition
+from agent_graph.toolbox.contracts import ToolDefinition, OP_READ
+from agent_graph.messages_utils import extract_entity_refs
 
 _NAME_PATTERN = re.compile(r"[^a-zA-Z0-9_-]")
 _MAX_TOOL_NAME_LENGTH = 64
@@ -101,7 +102,15 @@ def wrap_tool_definition(
 ) -> BaseTool:
     """Create one LangChain StructuredTool bound to a legacy execution handler."""
 
-    args_model = args_model_from_schema(definition.name, definition.input_schema)
+    input_schema = dict(definition.input_schema or {})
+    properties = dict(input_schema.get("properties") or {})
+    # Private identities are supplied by trusted runtime context, never the model.
+    binds_user = "user_id" in properties
+    if binds_user:
+        properties.pop("user_id")
+        input_schema["properties"] = properties
+        input_schema["required"] = [v for v in input_schema.get("required", []) if v != "user_id"]
+    args_model = args_model_from_schema(definition.name, input_schema)
 
     def _execute(**kwargs: Any) -> dict[str, Any]:
         # With a fielded args schema, StructuredTool passes fields as kwargs;
@@ -111,6 +120,12 @@ def wrap_tool_definition(
         else:
             arguments = {key: value for key, value in kwargs.items() if value is not None}
         try:
+            if binds_user:
+                arguments["user_id"] = str(context.get("user_id") or "")
+                if not arguments["user_id"]:
+                    raise PermissionError("authenticated_user_required")
+            elif "user_id" in arguments and str(arguments["user_id"]) != str(context.get("user_id") or ""):
+                raise PermissionError("owner_mismatch")
             raw = definition.execution_handler(arguments, dict(context))
             result = _normalize_raw_result(raw, definition.name)
         except Exception as exc:  # noqa: BLE001 - tool failures flow back to the agent loop
@@ -124,15 +139,20 @@ def wrap_tool_definition(
         if isinstance(result.get("data"), dict):
             serialized = json.dumps(result["data"], ensure_ascii=False, default=str)
             if len(serialized) > _MAX_RESULT_JSON:
-                result = {
-                    **result,
-                    "data": {
-                        "truncated": True,
-                        "note": "结果过大已截断，仅保留摘要字段",
-                        "success_count": result["data"].get("success_count"),
-                        "returned_count": result["data"].get("returned_count"),
-                    },
-                }
+                original = result["data"]
+                reference = {}
+                if context.get("_harness_enabled") and definition.operation_type == OP_READ and result.get("success") is True:
+                    try:
+                        from agent_graph.tools.artifact_tools import save_large_result
+                        reference = save_large_result(context, definition, result)
+                    except Exception:
+                        result.setdefault("warnings", []).append("artifact_storage_unavailable")
+                summary = {k: v for k, v in original.items() if isinstance(v, (bool, int, float)) or v is None}
+                summary["entity_refs"] = extract_entity_refs(original)[:8]
+                summary["available_fields"] = sorted(original)
+                summary.update(reference)
+                summary.update({"truncated": True, "note": "使用 read_artifact 按字段读取原始结果" if reference else "原始结果未能保存，不能推测缺失数据"})
+                result = {**result, "data": summary}
         return result
 
     return StructuredTool.from_function(
