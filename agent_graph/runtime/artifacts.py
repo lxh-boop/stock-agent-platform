@@ -305,8 +305,10 @@ class ArtifactStore:
         self.output_dir = output_dir
 
     def save(self, artifact: Artifact) -> dict[str, Any]:
-        root = _artifact_root(self.output_dir)
-        user_dir = root / artifact.user_id
+        root = _artifact_root(self.output_dir).resolve()
+        user_dir = (root / artifact.user_id).resolve()
+        if user_dir.parent != root:
+            raise ValueError("invalid_artifact_owner_path")
         user_dir.mkdir(parents=True, exist_ok=True)
         path = user_dir / f"{artifact.artifact_id}.json"
         payload = artifact.to_dict()
@@ -321,43 +323,47 @@ class ArtifactStore:
             os.replace(temp, path)
         finally:
             temp.unlink(missing_ok=True)
-        db_run_id: str | None = artifact.run_id or None
-        if db_run_id and not self.repo.store.get("agent_runs", {"run_id": db_run_id}):
-            db_run_id = None
-        self.repo.upsert_artifact(
-            {
-                "artifact_id": artifact.artifact_id,
-                "user_id": artifact.user_id,
-                "run_id": db_run_id,
-                "artifact_type": artifact.artifact_type,
-                "path": str(path),
-                "content_hash": artifact.content_hash,
-                "size_bytes": path.stat().st_size,
-                "retention_policy": "standard",
-                "created_at": artifact.created_at,
-                "expires_at": artifact.expires_at,
-                "metadata": {
-                    "schema_version": artifact.schema_version,
-                    "project_id": artifact.project_id,
-                    "conversation_id": artifact.conversation_id,
-                    "task_id": artifact.task_id,
-                    "trade_date": artifact.trade_date,
-                    "producer_type": artifact.producer_type,
-                    "producer_id": artifact.producer_id,
-                    "content_summary": artifact.content_summary,
-                    "sources": artifact.sources,
-                    "sensitivity": artifact.sensitivity,
-                    "visibility_scope": artifact.visibility_scope,
-                    "contract": artifact.contract,
-                    "version": artifact.version,
-                    "schema_id": artifact.schema_id,
-                    "provenance": artifact.provenance,
-                    "contracts": artifact.contracts,
-                    "status": artifact.status,
-                    "produced_outputs": artifact.content.get("produced_outputs") or [],
-                },
-            }
-        )
+        try:
+            db_run_id: str | None = artifact.run_id or None
+            if db_run_id and not self.repo.store.get("agent_runs", {"run_id": db_run_id}):
+                db_run_id = None
+            self.repo.upsert_artifact(
+                {
+                    "artifact_id": artifact.artifact_id,
+                    "user_id": artifact.user_id,
+                    "run_id": db_run_id,
+                    "artifact_type": artifact.artifact_type,
+                    "path": str(path),
+                    "content_hash": artifact.content_hash,
+                    "size_bytes": path.stat().st_size,
+                    "retention_policy": "standard",
+                    "created_at": artifact.created_at,
+                    "expires_at": artifact.expires_at,
+                    "metadata": {
+                        "schema_version": artifact.schema_version,
+                        "project_id": artifact.project_id,
+                        "conversation_id": artifact.conversation_id,
+                        "task_id": artifact.task_id,
+                        "trade_date": artifact.trade_date,
+                        "producer_type": artifact.producer_type,
+                        "producer_id": artifact.producer_id,
+                        "content_summary": artifact.content_summary,
+                        "sources": artifact.sources,
+                        "sensitivity": artifact.sensitivity,
+                        "visibility_scope": artifact.visibility_scope,
+                        "contract": artifact.contract,
+                        "version": artifact.version,
+                        "schema_id": artifact.schema_id,
+                        "provenance": artifact.provenance,
+                        "contracts": artifact.contracts,
+                        "status": artifact.status,
+                        "produced_outputs": artifact.content.get("produced_outputs") or [],
+                    },
+                }
+            )
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
         # Physical payload retention is separate from the short reuse TTL.
         # GC is best-effort and throttled; an artifact save must never fail because cleanup failed.
         try:
@@ -422,7 +428,7 @@ class ArtifactStore:
                 return None
             root = (_artifact_root(self.output_dir) / user_id).resolve()
             path = Path(str(row.get("path") or "")).resolve()
-            if path != root / (artifact_id + ".json") or path.stat().st_size > 32 * 1024 * 1024:
+            if root.parent != _artifact_root(self.output_dir).resolve() or path != root / (artifact_id + ".json") or path.stat().st_size > 32 * 1024 * 1024:
                 return None
             payload = json.loads(path.read_text(encoding="utf-8"))
             if (payload.get("artifact_id") != artifact_id or payload.get("user_id") != user_id

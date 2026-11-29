@@ -57,6 +57,8 @@ jobs:
       - name: 引擎与写路径单测（离线）
         run: >-
           python -m pytest -q
+          tests/unit/test_day7_harness.py
+          tests/unit/test_day7_reliability.py
           tests/unit/test_agent_graph_engine.py
           tests/unit/test_agent_graph_writes.py
           tests/unit/test_account_scoped_credentials.py

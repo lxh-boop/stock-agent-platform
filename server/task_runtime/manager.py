@@ -76,12 +76,6 @@ class TaskManager:
         if task_type not in ALLOWED_TASK_TYPES:
             raise KeyError(f"Task type is not allowed: {task_type}")
         max_concurrent = get_service_settings().max_concurrent_tasks
-        with self._lock:
-            active_count = len(self.store.list(active_only=True, limit=200))
-            if active_count >= max_concurrent:
-                raise RuntimeError(
-                    f"Task concurrency limit reached: {active_count}/{max_concurrent}"
-                )
         task_id = f"task_{uuid.uuid4().hex}"
         self.store.create(
             task_id=task_id,
@@ -92,59 +86,82 @@ class TaskManager:
             metadata=dict(metadata or {}),
             timeout_seconds=max(1, int(timeout_seconds)),
             max_retries=max(0, int(max_retries)),
+            max_active=max_concurrent,
         )
-        env = os.environ.copy()
-        worker_cwd = Path.cwd()
-        if owner_id:
-            from core.user_scope import worker_environment, workspace
-            env = worker_environment(owner_id, env)
-            worker_cwd = workspace(owner_id)
-            worker_cwd.mkdir(parents=True, exist_ok=True)
-        if secrets:
-            env["STOCK_TASK_SECRET_B64"] = base64.b64encode(
-                json.dumps(secrets, ensure_ascii=False).encode("utf-8")
-            ).decode("ascii")
-        command = [
-            sys.executable,
-            "-m",
-            "server.task_runtime.worker",
-            "--task-id",
-            task_id,
-            "--parent-pid",
-            str(os.getpid()),
-        ]
-        creationflags = 0
-        start_new_session = False
-        if os.name == "nt":
-            creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        else:
-            start_new_session = True
-        # Worker stdout/stderr must survive a crash that happens before the
-        # worker can record an error itself (e.g. import or DB failures).
-        log_dir = worker_cwd / "logs" / "task_workers"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        worker_log = open(
-            log_dir / f"{task_id}.log", "w", encoding="utf-8", buffering=1
-        )
-        process = subprocess.Popen(
-            command,
-            cwd=str(worker_cwd),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=worker_log,
-            stderr=subprocess.STDOUT,
-            creationflags=creationflags,
-            start_new_session=start_new_session,
-        )
-        self.store.update(task_id, worker_pid=int(process.pid))
-        with self._lock:
-            self._processes[task_id] = process
-        threading.Thread(
-            target=self._monitor,
-            args=(task_id, process, worker_log),
-            name=f"task-monitor-{task_id[-8:]}",
-            daemon=True,
-        ).start()
+        worker_log = None
+        try:
+            env = os.environ.copy()
+            worker_cwd = Path.cwd()
+            if owner_id:
+                from core.user_scope import worker_environment, workspace
+                env = worker_environment(owner_id, env)
+                worker_cwd = workspace(owner_id)
+                worker_cwd.mkdir(parents=True, exist_ok=True)
+            if secrets:
+                env["STOCK_TASK_SECRET_B64"] = base64.b64encode(
+                    json.dumps(secrets, ensure_ascii=False).encode("utf-8")
+                ).decode("ascii")
+            command = [
+                sys.executable,
+                "-m",
+                "server.task_runtime.worker",
+                "--task-id",
+                task_id,
+                "--parent-pid",
+                str(os.getpid()),
+            ]
+            creationflags = 0
+            start_new_session = False
+            if os.name == "nt":
+                creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            else:
+                start_new_session = True
+            # Worker stdout/stderr must survive a crash that happens before the
+            # worker can record an error itself (e.g. import or DB failures).
+            log_dir = worker_cwd / "logs" / "task_workers"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            worker_log = open(
+                log_dir / f"{task_id}.log", "w", encoding="utf-8", buffering=1
+            )
+            process = subprocess.Popen(
+                command,
+                cwd=str(worker_cwd),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=worker_log,
+                stderr=subprocess.STDOUT,
+                creationflags=creationflags,
+                start_new_session=start_new_session,
+            )
+        except Exception as exc:
+            if worker_log is not None:
+                worker_log.close()
+            # A failed spawn cannot consume a concurrency slot forever.
+            self.store.update(task_id, status="failed", finished_at=utc_now(), progress=1,
+                              message="Worker 启动失败", error={"code": type(exc).__name__}, worker_pid=None)
+            self.store.add_event(task_id, "worker_start_failed", {"code": type(exc).__name__})
+            return self.store.get(task_id)
+        try:
+            self.store.update(task_id, worker_pid=int(process.pid))
+            with self._lock:
+                self._processes[task_id] = process
+            threading.Thread(
+                target=self._monitor,
+                args=(task_id, process, worker_log),
+                name=f"task-monitor-{task_id[-8:]}",
+                daemon=True,
+            ).start()
+        except Exception:
+            # The worker may already have performed an operation; do not replay.
+            self._terminate_tree(process)
+            with self._lock:
+                self._processes.pop(task_id, None)
+            worker_log.close()
+            current = self.store.get(task_id)
+            if current["status"] not in TERMINAL_STATUSES:
+                self.store.update(task_id, status="interrupted", finished_at=utc_now(),
+                                  message="Worker 管理状态异常，请核实结果后重新提交",
+                                  error={"code": "worker_monitor_start_failed"}, worker_pid=None)
         return self.store.get(task_id)
 
     def _terminate_tree(self, process: subprocess.Popen[Any]) -> None:

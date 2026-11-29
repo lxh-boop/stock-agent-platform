@@ -37,9 +37,17 @@ class TaskStore:
             return None
         return decode_transport(json.loads(value))
 
-    def create(self, *, task_id: str, task_type: str, request: dict[str, Any], owner_id: str = "", session_id: str = "", metadata: dict[str, Any] | None = None, timeout_seconds: int = 99600, max_retries: int = 0) -> dict[str, Any]:
+    def create(self, *, task_id: str, task_type: str, request: dict[str, Any], owner_id: str = "", session_id: str = "", metadata: dict[str, Any] | None = None, timeout_seconds: int = 99600, max_retries: int = 0, max_active: int | None = None) -> dict[str, Any]:
         now = utc_now()
         with self._connect() as conn:
+            if max_active is not None:
+                # Serialize quota check and insert across API/worker processes.
+                # The transaction-scoped lock is released by commit/rollback.
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (817513027,))
+                count = conn.execute("SELECT count(*) AS n FROM task_runs WHERE status IN ('queued','running','cancelling')").fetchone()
+                active = int(count["n"])
+                if active >= max(1, int(max_active)):
+                    raise RuntimeError(f"Task concurrency limit reached: {active}/{max_active}")
             conn.execute(
                 """INSERT INTO task_runs(
                        task_id,task_type,status,owner_id,session_id,request_json,metadata_json,

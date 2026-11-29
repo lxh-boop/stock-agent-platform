@@ -68,6 +68,8 @@ def build_research_docs_tools(warnings_out: list[str] | None = None) -> list[Bas
                 "command": "npx",
                 "args": ["-y", "@modelcontextprotocol/server-filesystem", str(root.resolve())],
                 "transport": "stdio",
+                # Avoid forwarding deployment/provider credentials to the external process.
+                "env": {k: os.environ[k] for k in ("PATH", "HOME", "USERPROFILE", "SystemRoot", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA") if k in os.environ},
             }
         },
         tool_name_prefix=True,

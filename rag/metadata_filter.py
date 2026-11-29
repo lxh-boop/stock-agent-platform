@@ -5,6 +5,7 @@ from typing import Any
 
 from rag.schemas import RagChunk, RetrievalFilters
 from rag.utils import ensure_list, normalize_date_text, parse_datetime
+from rag.decision_time import published_before
 
 
 def _chunk_from_any(chunk: RagChunk | dict[str, Any]) -> RagChunk:
@@ -83,9 +84,7 @@ def metadata_matches(
             return False
 
     if filter_obj.decision_time:
-        published_at = _comparable_datetime(item.publish_time)
-        decision_time = _comparable_datetime(filter_obj.decision_time)
-        if published_at and decision_time and published_at > decision_time:
+        if not published_before(item.publish_time or meta.get("publish_time"), filter_obj.decision_time):
             return False
 
     return True

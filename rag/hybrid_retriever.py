@@ -117,5 +117,9 @@ class HybridRetriever:
             "merged_candidate_count": len(merged),
             "final_rerank_limit": DEFAULT_FINAL_RERANK_RESULTS,
             "final_result_count": len(results),
+            "dense_available": bool(getattr(self.dense, "available", False)),
+            "rerank_mode": getattr(self.reranker, "last_mode", "unknown"),
+            "rerank_error": getattr(self.reranker, "last_error", ""),
+            "coverage_status": "evidence_found" if results else "no_evidence",
         }
         return results

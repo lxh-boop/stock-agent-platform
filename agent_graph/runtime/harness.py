@@ -167,7 +167,7 @@ class HarnessMiddleware(AgentMiddleware):
                     model_name=str(getattr(request.model, "model_name", "") or ""))
             raise
         if tracer is not None:
-            usage = next((getattr(m, "usage_metadata", None) for m in response.result
+            usage = next((getattr(m, "usage_metadata", None) for m in getattr(response, "result", [])
                           if isinstance(m, AIMessage)), None)
             tracer.record_model_call(duration_ms=(perf_counter()-start)*1000,
                 usage=usage, success=True, offered=len(tools),
@@ -182,6 +182,8 @@ class HarnessMiddleware(AgentMiddleware):
         tracer = self.context.get("_tracer")
         started, tick = _now(), perf_counter()
         if "user_id" in args and str(args["user_id"]) != owner:
+            if tracer is not None:
+                tracer.record_live_tool(name, ident, args, {"success": False, "errors": ["owner_mismatch"]}, started, _now(), perf_counter()-tick)
             return ToolMessage(content=json.dumps({"success": False, "error_type": "owner_mismatch"}),
                                tool_call_id=ident, name=name, status="error")
         try:
