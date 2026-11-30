@@ -1,3 +1,4 @@
+import { PageHeader } from '../components/common/PageHeader'
 import { Alert, Button, Card, Space, Typography } from 'antd'
 import { errorMessage } from '../api/errors'
 import { CancelTaskButton } from '../components/tasks/CancelTaskButton'
@@ -19,12 +20,7 @@ export function RuntimePage() {
 
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <div>
-        <Typography.Title level={2}>Task API 与 SSE 验证</Typography.Title>
-        <Typography.Paragraph type="secondary">
-          该页面提交安全的 diagnostic.sleep 测试任务，验证 task_id、进度事件、终态和刷新恢复，不调用金融业务。
-        </Typography.Paragraph>
-      </div>
+      <PageHeader title="Task API 与 SSE 验证" description="提交 diagnostic.sleep 测试任务，验证进度事件、终态和刷新恢复。" />
       {failure ? <Alert type="error" showIcon message="任务调用失败" description={errorMessage(failure)} /> : null}
       <Card title="测试身份与会话">
         <Space direction="vertical" size="small">

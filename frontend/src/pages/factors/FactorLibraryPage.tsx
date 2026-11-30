@@ -142,8 +142,8 @@ function FactorLibrary({ owner }: { owner: string }) {
       <Button type="primary" disabled={!catalog.data} onClick={() => setAdding(true)}>添加因子</Button>
     </div>
     {catalog.error && <Alert type="error" showIcon title="因子库加载失败" description={errorMessage(catalog.error)} action={<Button aria-label="重试" onClick={() => void catalog.refetch()}>重试</Button>} />}
-    <Row gutter={[20, 20]} style={{ width: '100%', marginInline: 0 }}>
-      <Col xs={24} xl={14} style={{ paddingLeft: 0 }}><Card title="数据库因子" extra={<Button loading={catalog.isFetching} onClick={() => void catalog.refetch()}>刷新</Button>}>
+    <Row gutter={[12, 12]} style={{ width: '100%', marginInline: 0 }}>
+      <Col xs={24} xl={17} style={{ paddingLeft: 0 }}><Card title="数据库因子" extra={<Button loading={catalog.isFetching} onClick={() => void catalog.refetch()}>刷新</Button>}>
         <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
           {catalog.data && <Typography.Text type="secondary">共 {catalog.data.total} 个因子 · Alpha158 {catalog.data.system_count} 个 · 个人因子 {catalog.data.custom_count} 个</Typography.Text>}
           <Input.Search aria-label="搜索因子" placeholder="搜索名称、表达式或说明" allowClear value={search} onChange={event => { setSearch(event.target.value); setPage(1) }} />
@@ -160,7 +160,7 @@ function FactorLibrary({ owner }: { owner: string }) {
           />
         </Space>
       </Card></Col>
-      <Col xs={24} xl={10} style={{ paddingRight: 0 }}>{selected ? <FactorDetail key={`${owner}-${selected.factor_id}`} factor={selected} owner={owner} /> : <Card><Empty description="选择一个因子查看表达式和数值" /></Card>}</Col>
+      <Col xs={24} xl={7} style={{ paddingRight: 0 }}>{selected ? <FactorDetail key={`${owner}-${selected.factor_id}`} factor={selected} owner={owner} /> : <Card><Empty description="选择一个因子查看表达式和数值" /></Card>}</Col>
     </Row>
     {adding && catalog.data && <AddFactorModal catalog={catalog.data} onCancel={() => setAdding(false)} onCreated={created} />}
   </Space>

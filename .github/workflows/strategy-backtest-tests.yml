@@ -79,7 +79,7 @@ jobs:
           python -m playwright install --with-deps chromium
           (cd frontend && npm run preview > /tmp/backtest-preview.log 2>&1) &
           for n in $(seq 1 30); do curl -fsS http://127.0.0.1:4173/ >/dev/null && break || sleep 1; done
-          BACKTEST_BROWSER_URL=http://127.0.0.1:4173 python -m pytest -q tests/browser/test_strategy_research_browser.py tests/browser/test_strategy_workspace_browser.py tests/browser/test_agent_research_browser.py tests/browser/test_factor_library_browser.py
+          BACKTEST_BROWSER_URL=http://127.0.0.1:4173 python -m pytest -q tests/browser/test_strategy_research_browser.py tests/browser/test_strategy_workspace_browser.py tests/browser/test_agent_research_browser.py tests/browser/test_factor_library_browser.py tests/browser/test_compact_platform_browser.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

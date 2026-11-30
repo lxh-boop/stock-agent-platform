@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type UIEvent } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button, Dropdown, Layout, Menu, type MenuProps } from 'antd'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ApiStatus } from '../components/common/ApiStatus'
@@ -6,6 +6,7 @@ import { TaskDrawer } from '../components/tasks/TaskDrawer'
 import { useApiHealth } from '../hooks/useApiHealth'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
+import { useDisplayStore } from '../stores/displayStore'
 import { useTaskStore } from '../stores/taskStore'
 
 const { Header, Content } = Layout
@@ -31,6 +32,7 @@ const navigationItems: MenuProps['items'] = [
 ]
 
 export function AppLayout({ children }: { children: ReactNode }) {
+  const { comfortable, autoNavigation } = useDisplayStore()
   const [navigationOpen, setNavigationOpen] = useState(false)
   const [userMenuOpen, setUserMenuOpen] = useState(false)
   const [openSubmenus, setOpenSubmenus] = useState<string[]>([])
@@ -73,8 +75,10 @@ export function AppLayout({ children }: { children: ReactNode }) {
     contentRef.current?.scrollTo({ top: 0 })
   }, [location.pathname])
 
-  const handleContentScroll = (event: UIEvent<HTMLElement>) => {
-    const top = Math.max(0, event.currentTarget.scrollTop)
+  useEffect(() => { if (!autoNavigation) setHeaderCollapsed(false) }, [autoNavigation])
+
+  const handleContentScroll = (element: HTMLElement) => {
+    const top = Math.max(0, element.scrollTop)
     const previous = previousScrollTop.current
     previousScrollTop.current = top
     if (top <= 8) {
@@ -88,7 +92,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
     }
     // Hide only once the header's original space has scrolled away. Moving the
     // sticky header with a transform keeps the content and scroll position stable.
-    if (!headerCollapsed && top > (headerRef.current?.offsetHeight ?? 120) && top - scrollAnchor.current >= 24) {
+    if (autoNavigation && !headerCollapsed && top > (headerRef.current?.offsetHeight ?? 120) && top - scrollAnchor.current >= 24) {
       restoreRevealFocus.current = !!headerRef.current?.contains(document.activeElement)
       setHeaderCollapsed(true)
       setNavigationOpen(false)
@@ -98,7 +102,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
   }
 
   const expandHeader = () => {
-    scrollAnchor.current = contentRef.current?.scrollTop ?? 0
+    scrollAnchor.current = (location.pathname === '/agent' ? contentRef.current?.querySelector('.agent-chat-messages')?.scrollTop : contentRef.current?.scrollTop) ?? 0
     previousScrollTop.current = scrollAnchor.current
     restoreHeaderFocus.current = true
     setHeaderCollapsed(false)
@@ -115,7 +119,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
   }
 
   return (
-    <Layout className={`app-shell${location.pathname === '/agent' ? ' app-shell--agent' : ''}`}>
+    <Layout className={`app-shell${comfortable ? ' app-shell--comfortable' : ''}${location.pathname === '/agent' ? ' app-shell--agent' : ''}`}>
       {headerCollapsed && (
         <button
           ref={revealRef}
@@ -128,7 +132,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
           展开导航 <span aria-hidden="true">⌄</span>
         </button>
       )}
-      <Content ref={contentRef} className="app-content-scroll" data-testid="app-content-scroll" onScroll={handleContentScroll}>
+      <Content ref={contentRef} className="app-content-scroll" data-testid="app-content-scroll" onScroll={event => handleContentScroll(event.currentTarget)} onScrollCapture={event => { const target = event.target as HTMLElement; if (location.pathname === '/agent' && target.classList.contains('agent-chat-messages')) handleContentScroll(target) }}>
         <Header
           ref={headerRef}
           id="app-navigation-header"
@@ -153,6 +157,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
               </Button>
             </Dropdown>
             <div className="app-header-actions">
+              <Button size="small" className="app-nav-collapse" onClick={() => { restoreRevealFocus.current = true; setHeaderCollapsed(true) }}>收起导航 ↑</Button>
               <div className="app-service-status">
                 <ApiStatus health={health.data} />
               </div>

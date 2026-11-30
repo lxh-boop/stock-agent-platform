@@ -354,3 +354,34 @@ def test_failed_advanced_save_and_run_keep_the_same_request_and_draft(workspace_
     expect(page.get_by_text('已提交本人研究任务', exact=True)).to_be_visible()
     requests = [body for method, path, body, _ in calls if method == 'POST' and path == BACKTEST]
     assert len(requests) == 2 and requests[0]['request_id'] == requests[1]['request_id']
+
+def test_compact_workspace_navigation_and_display_controls(workspace_page):
+    from playwright.sync_api import expect
+    page, calls, state = workspace_page
+    source = deepcopy(state['records'][0])
+    state['records'] = [{**deepcopy(source), 'strategy_id': f'fixture-{i}'} for i in range(12)]
+    page.set_viewport_size({'width':1440,'height':800})
+    page.reload()
+    expect(page.locator('.strategy-summary-card')).to_have_count(12)
+    scroll = page.get_by_test_id('app-content-scroll')
+    header = page.locator('#app-navigation-header')
+    scroll.evaluate('(el) => el.scrollTop = 160')
+    expect(header).to_have_class(re.compile('app-header--collapsed'))
+    expect(page.get_by_role('button', name=re.compile('展开导航'))).to_be_visible()
+    page.get_by_role('button', name=re.compile('展开导航')).click()
+    expect(header).not_to_have_class(re.compile('app-header--collapsed'))
+    scroll.evaluate('(el) => el.scrollTop = 320')
+    expect(header).to_have_class(re.compile('app-header--collapsed'))
+    scroll.evaluate('(el) => el.scrollTop = 0')
+    expect(header).not_to_have_class(re.compile('app-header--collapsed'))
+    page.get_by_role('button', name='自动收缩：开', exact=True).click()
+    scroll.evaluate('(el) => el.scrollTop = 240')
+    expect(header).not_to_have_class(re.compile('app-header--collapsed'))
+    scroll.evaluate('(el) => el.scrollTop = 0')
+    page.get_by_label('正文字号', exact=True).select_option('15')
+    before = page.locator('.strategy-summary-card').first.bounding_box()['height']
+    page.get_by_role('button', name=re.compile('^紧.?凑$')).click()
+    expect(page.get_by_role('button', name=re.compile('^舒.?适$'))).to_be_visible()
+    assert page.locator('.strategy-summary-card').first.bounding_box()['height'] > before
+    assert not any(method in {'POST','PUT','DELETE'} for method,_,_,_ in calls)
+    page.screenshot(path='browser-results/compact-strategy-workspace.png', full_page=True)

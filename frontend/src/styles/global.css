@@ -231,3 +231,149 @@ body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSyst
   .app-shell--agent .app-user-menu { max-width:75px; }
 }
 .agent-page .agent-session-search { width:calc(100% - 20px); margin:8px 10px; }
+/* Shared compact workspace, matching the approved platform demo. */
+.app-shell { background:#f4f7fb; --workspace-gap:12px; }
+.app-shell--comfortable { --workspace-gap:18px; }
+.app-header-inner { max-width:none; padding:5px 18px; min-height:39px; gap:12px; }
+.app-brand-name { font-size:14px; }
+.app-brand-caption { display:none; }
+.app-header-actions { gap:8px; }
+.app-header-actions .ant-btn { font-size:11px; }
+.app-top-nav { max-width:none; padding:0 10px; }
+.app-top-nav .ant-menu-horizontal { line-height:32px; font-size:12px; }
+.app-top-nav .ant-menu-item, .app-top-nav .ant-menu-submenu { padding-inline:12px; }
+.app-content { max-width:1800px; padding:13px 18px 24px; }
+.app-content > .ant-space-vertical { gap:var(--workspace-gap) !important; }
+.app-content .ant-card { box-shadow:none; }
+.app-content .ant-card-head { padding-inline:12px; }
+.app-content .ant-card-head-title { white-space:normal; }
+.app-content .ant-table { font-variant-numeric:tabular-nums; }
+.app-content .ant-table-wrapper { min-width:0; max-width:100%; }
+.app-content .ant-table-thead > tr > th { background:#f8fafd; color:#7c899b; font-size:11px; font-weight:500; }
+.app-content .ant-tag { font-size:10px; margin-inline-end:4px; }
+.app-content .ant-statistic-title { color:#7a8798; }
+.app-content .ant-statistic-content { overflow-wrap:anywhere; }
+.app-content .ant-descriptions { overflow-wrap:anywhere; }
+.app-content .ant-descriptions .ant-descriptions-item { padding-bottom:8px; }
+.app-content .ant-descriptions-item-label { color:#8290a2; font-size:12px; }
+.app-content .ant-form-item-label { padding-bottom:4px; }
+.app-content .ant-form-item-label > label { font-size:12px; }
+.app-content .ant-space-item { min-width:0; }
+.page-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px; width:100%; margin:0; }
+.page-heading-copy { display:flex; align-items:baseline; gap:10px; min-width:0; }
+.page-heading h2 { font-size:17px; line-height:1.5; margin:0; }
+.page-description { position:relative; color:#8290a2; font-size:11px; }
+.page-description summary { cursor:pointer; white-space:nowrap; }
+.page-description[open] .ant-typography { position:absolute; left:0; top:24px; width:min(420px,65vw); padding:12px; background:white; border:1px solid #e4eaf2; border-radius:6px; box-shadow:0 4px 16px #20304a15; z-index:4; font-size:12px; }
+.page-display-controls { display:flex; gap:5px; align-items:center; margin-left:auto; }
+.page-display-controls .ant-btn, .page-display-controls select { font-size:11px; }
+.page-display-controls select { border:1px solid #dce3ed; border-radius:5px; padding:2px 5px; height:24px; background:white; color:#52647b; }
+.metric-grid { gap:1px; border:1px solid #e4eaf2; border-radius:7px; background:#e4eaf2; overflow:hidden; grid-template-columns:repeat(4,minmax(0,1fr)); }
+.metric-grid .ant-card, .strategy-stats .ant-card { border:0; border-radius:0; }
+.metric-grid .ant-card-body { padding:9px 13px; }
+.metric-grid .ant-statistic { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.metric-grid .ant-statistic-title { margin:0; }
+.metric-grid .ant-tag, .metric-grid .ant-card-body > div:not(.ant-statistic) { font-size:10px; color:#8290a2; }
+.dashboard-columns { display:grid; grid-template-columns:minmax(0,1fr) 286px; gap:12px; align-items:start; }
+.dashboard-primary, .dashboard-secondary { display:flex; flex-direction:column; gap:12px; min-width:0; }
+.dashboard-secondary .ant-statistic-content { font-size:17px; }
+.dashboard-secondary .ant-typography-secondary { font-size:11px; }
+.dashboard-secondary .ant-table { font-size:11px; }
+.dashboard-secondary .ant-table-wrapper { overflow-x:auto; }
+.strategies-heading, .strategies-list-heading { gap:8px; }
+.strategies-heading .page-heading { flex:1 1 650px; }
+.strategies-list-heading h3 { font-size:13px; }
+.strategy-stats { gap:1px; background:#e4eaf2; border:1px solid #e4eaf2; border-radius:7px; overflow:hidden; }
+.strategy-stats .ant-card-body { padding:10px 14px; }
+.strategy-stats .ant-typography { font-size:10px; }
+.strategy-stats .ant-statistic { display:flex; justify-content:space-between; gap:8px; align-items:center; }
+.strategy-grid { display:flex; flex-direction:column; gap:0; border:1px solid #e4eaf2; border-radius:0 0 7px 7px; overflow:hidden; }
+.strategy-summary-card, .strategy-table-heading { display:grid; grid-template-columns:minmax(150px,1.4fr) minmax(160px,1.3fr) repeat(4,minmax(70px,.6fr)) minmax(100px,.9fr) minmax(190px,1.3fr); align-items:center; gap:10px; padding:10px 12px; background:white; }
+.strategy-summary-card { border-bottom:1px solid #edf1f6; }
+.strategy-summary-card:last-child { border:0; }
+.strategy-summary-card:hover { background:#f8faff; }
+.strategy-table-heading { background:#f8fafd; font-size:11px; color:#7c899b; border:1px solid #e4eaf2; border-radius:7px 7px 0 0; margin-bottom:-12px; }
+.strategy-card-title { font-size:13px; height:auto; padding:0; text-align:left; white-space:normal; }
+.strategy-row-version { font-size:10px; color:#8795a8; margin-top:3px; }
+.strategy-row-metric span { display:none; }
+.strategy-row-metric strong { font-size:13px; font-weight:500; font-variant-numeric:tabular-nums; }
+.strategy-summary-card .strategy-card-chart { height:50px; margin:0; font-size:10px; }
+.strategy-summary-card .strategy-card-chart svg { height:30px; }
+.strategy-summary-card .strategy-chart-dates { font-size:9px; }
+.strategy-row-actions { display:flex; flex-direction:column; gap:6px; align-items:flex-end; }
+.strategy-row-actions > .ant-typography { font-size:10px; }
+.strategy-row-actions .ant-btn { font-size:11px; }
+.settings-section-links { display:flex; gap:20px; border-bottom:1px solid #e4eaf2; padding:0 0 8px; font-size:12px; flex-wrap:wrap; }
+[id^="settings-"] { scroll-margin-top:80px; }
+.app-nav-reveal { font-size:11px; min-height:28px; padding:4px 12px; }
+.app-shell--agent .app-header--collapsed { position:absolute; width:100%; }
+.app-shell--comfortable .strategy-summary-card { padding-block:16px; }
+@media(max-width:1200px) {
+ .strategy-summary-card { grid-template-columns:1.4fr 1.3fr repeat(2,1fr); }
+ .strategy-table-heading { display:none; }
+ .strategy-grid { border-radius:7px; }
+ .strategy-row-metric span { display:block; color:#8290a2; font-size:10px; }
+ .strategy-row-actions { align-items:flex-start; }
+ .dashboard-columns { grid-template-columns:minmax(0,1fr) 250px; }
+}
+@media(max-width:850px) {
+ .dashboard-columns { grid-template-columns:1fr; }
+ .dashboard-secondary { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+ .metric-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media(max-width:720px) {
+ .app-header-inner { display:flex; flex-wrap:wrap; gap:6px; padding:5px 10px; }
+ .app-brand { margin-right:auto; }
+ .app-header-actions { gap:5px; }
+ .app-header-actions .ant-btn { font-size:10px; padding-inline:6px; height:26px; }
+ .app-user-menu { max-width:90px; }
+ .app-nav-collapse { display:none; }
+ .app-content { padding:10px; }
+ .page-display-controls { flex-wrap:wrap; }
+ .page-heading h2 { font-size:16px; }
+ .strategy-summary-card { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+ .strategy-row-actions { grid-column:1/-1; }
+ .strategy-row-identity, .strategy-row-factors { min-width:0; overflow-wrap:anywhere; }
+ .strategy-summary-card .strategy-card-chart { grid-column:1/-1; }
+ .strategy-stats .ant-statistic { display:block; }
+ .strategy-stats .ant-card-body { padding:8px 10px; }
+ .dashboard-secondary { display:flex; }
+ .app-content .ant-row { max-width:calc(100% + 16px); }
+}
+.stock-columns { display:grid; grid-template-columns:minmax(0,1fr) 286px; gap:12px; align-items:start; }
+.stock-primary { display:flex; flex-direction:column; gap:12px; min-width:0; }
+.stock-columns aside { min-width:0; }
+.compact-news-list .ant-list-item { padding:10px 0; }
+.compact-news-item { width:100%; min-width:0; }
+.compact-news-meta { font-size:10px; color:#8795a7; }
+.compact-news-title.ant-btn { display:block; white-space:normal; height:auto; text-align:left; font-weight:550; padding:4px 0; }
+.compact-news-item > .ant-typography { margin:4px 0; font-size:12px; }
+.compact-news-item > .ant-btn:last-child { padding:0; font-size:11px; }
+@media(max-width:850px) { .stock-columns { grid-template-columns:1fr; } }
+.freshness-list > div { padding:7px 0; border-bottom:1px solid #edf1f6; }
+.freshness-list > div:last-child { border:0; }
+.freshness-list > div > div { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+.freshness-list .ant-typography-secondary { font-size:10px; }
+.settings-workspace { display:grid; grid-template-columns:150px minmax(0,1fr) 270px; gap:12px; align-items:start; }
+.settings-workspace > .page-heading { grid-column:1/-1; }
+.settings-workspace > .settings-section-links { grid-column:1; grid-row:2; display:flex; flex-direction:column; padding:10px; background:white; border:1px solid #e4eaf2; border-radius:6px; gap:0; }
+.settings-section-links a { padding:8px 6px; }
+.settings-workspace > .ant-row { grid-column:3; margin:0 !important; row-gap:12px !important; }
+.settings-workspace > .ant-row > .ant-col { padding:0 !important; }
+.settings-workspace > .ant-row:first-of-type { grid-row:2; }
+.settings-workspace > .ant-form { grid-column:2; grid-row:2 / span 2; }
+.settings-workspace > .ant-form .ant-col-lg-8 { flex:0 0 100%; max-width:100%; }
+.settings-workspace > .ant-form .ant-col-lg-12 { flex:0 0 100%; max-width:100%; }
+@media(max-width:1100px) {
+ .settings-workspace { grid-template-columns:minmax(0,1fr) 260px; }
+ .settings-workspace > .settings-section-links { grid-column:1/-1; grid-row:auto; flex-direction:row; flex-wrap:wrap; padding:0; background:none; border:0; gap:12px; }
+ .settings-workspace > .ant-form { grid-column:1; grid-row:3 / span 2; }
+ .settings-workspace > .ant-row { grid-column:2; }
+}
+@media(max-width:720px) {
+ .settings-workspace { display:flex; flex-direction:column; }
+ .settings-workspace > * { width:100%; }
+ .settings-workspace > .ant-form { order:2; }
+ .settings-workspace > .ant-row { order:3; }
+ .settings-workspace > .settings-section-links { gap:5px; }
+}
