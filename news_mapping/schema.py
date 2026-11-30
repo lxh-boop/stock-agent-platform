@@ -71,6 +71,13 @@ def execute_many(connection, query: str, rows) -> None:
 
 def init_db(db_path: str | Path = NEWS_MAPPING_DB_PATH) -> str:
     global _READY
+    from core.market_scope import shared_market_enabled, SHARED_SCHEMA
+    from core.user_scope import current_owner
+    if shared_market_enabled() and current_owner():
+        # The deployment initializes the read-only views; readers must not create indexes on views.
+        with get_connection() as conn:
+            conn.execute(f'SELECT 1 FROM "{SHARED_SCHEMA}"."{TABLE_NEWS_ITEMS}" LIMIT 1')
+        return SHARED_SCHEMA
     _ = db_path
     if _READY:
         return "stock_app"

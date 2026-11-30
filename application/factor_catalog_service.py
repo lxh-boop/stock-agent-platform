@@ -52,8 +52,8 @@ class FactorCatalogService:
             return self._preview(factor['expression'], factor_id=factor_id, limit=limit, code=code)
         values = self.repository.stored_values(factor['name'], limit=limit, code=code)
         status = 'ready' if values['available_values'] else ('insufficient_history' if values['total'] else 'empty')
-        messages = {'ready': '读取当前账号数据库中已保存的 Alpha158 因子值。',
-                    'empty': '当前账号还没有该因子的已存数值，请先完成一次日更。',
+        messages = {'ready': '读取当前数据集中已保存的 Alpha158 因子值。',
+                    'empty': '当前数据集还没有该因子的已存数值。',
                     'insufficient_history': '已有行情，但该因子的历史窗口尚未满足，暂无有效数值。'}
         return {'factor_id': factor_id, **values, 'source': 'stored', 'status': status,
                 'message': messages[status]}
@@ -64,7 +64,7 @@ class FactorCatalogService:
         frame = self.repository.preview_prices(code=code)
         result = {'factor_id': factor_id, 'items': [], 'total': 0, 'available_values': 0,
                   'as_of': None, 'source': 'computed', 'status': 'empty',
-                  'message': '当前账号还没有可用于计算的已存行情，请先完成一次日更。'}
+                  'message': '当前数据集还没有可用于计算的已存行情。'}
         if frame.empty:
             return result
         rows = []
@@ -80,5 +80,5 @@ class FactorCatalogService:
         valid = sum(row['value'] is not None for row in rows)
         return {**result, 'items': rows[:limit], 'total': len(rows), 'available_values': valid,
                 'as_of': rows[0]['date'], 'status': 'ready' if valid else 'insufficient_history',
-                'message': ('基于当前账号数据库中的最近行情即时计算；最多预览 3 只股票、每只 600 条行情，不写入历史因子值。'
+                'message': ('基于当前数据集中的最近行情即时计算；最多预览 3 只股票、每只 600 条行情，不写入历史因子值。'
                             if valid else '表达式有效，但现有行情不足以满足回看窗口或计算结果为空。')}

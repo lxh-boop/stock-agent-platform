@@ -8,6 +8,7 @@ from typing import Any, Iterator
 import pandas as pd
 from core.alpha158_contract import FEATURE_COLUMNS, CONTEXT_COLUMNS, as_date, retention_cutoff, feature_version
 from core.user_scope import current_owner, user_schema
+from core.market_scope import shared_market_enabled, market_schema, require_personal_market_download
 from database.connection import transaction
 
 
@@ -31,6 +32,11 @@ class Alpha158Store:
     @staticmethod
     def _ensure(conn):
         from psycopg import sql
+        if shared_market_enabled():
+            schema = market_schema(current_owner())
+            if not conn.execute('SELECT to_regclass(%s) AS name', (schema + '.alpha158_state',)).fetchone()['name']:
+                raise ValueError('共享数据库尚无基础因子，请联系管理员统一补充。')
+            return sql.Identifier(schema, 'alpha158_daily'), sql.Identifier(schema, 'alpha158_state')
         schema = conn.execute('SELECT current_schema() AS name').fetchone()['name']
         if schema != user_schema(current_owner()):
             raise ValueError('alpha158_user_schema_required')
@@ -55,6 +61,7 @@ class Alpha158Store:
     @contextmanager
     def update(self, as_of: object) -> Iterator['_Writer']:
         self._check_owner()
+        require_personal_market_download()
         with transaction() as conn:
             table, state = self._ensure(conn)
             writer = _Writer(conn, table, state, as_date(as_of))
@@ -67,7 +74,13 @@ class Alpha158Store:
         if recent_trading_days is not None and int(recent_trading_days) <= 0:
             raise ValueError('alpha158_recent_days_must_be_positive')
         with transaction() as conn:
-            table, state = self._ensure(conn)
+            if shared_market_enabled():
+                schema = market_schema(self.owner)
+                if not conn.execute('SELECT to_regclass(%s) AS name', (schema + '.alpha158_state',)).fetchone()['name']:
+                    return pd.DataFrame(columns=['date', 'code', *CONTEXT_COLUMNS, *FEATURE_COLUMNS])
+                table, state = sql.Identifier(schema, 'alpha158_daily'), sql.Identifier(schema, 'alpha158_state')
+            else:
+                table, state = self._ensure(conn)
             meta = conn.execute(sql.SQL('SELECT * FROM {} WHERE feature_version=%s').format(state), (feature_version(),)).fetchone()
             if not meta:
                 return pd.DataFrame(columns=['date', 'code', *CONTEXT_COLUMNS, *FEATURE_COLUMNS])
@@ -91,7 +104,8 @@ class Alpha158Store:
                 cursor.execute(sql.SQL('SELECT * FROM {} WHERE {} ORDER BY stock_code, trade_date').format(table, condition), params)
                 while rows := cursor.fetchmany(1000):
                     chunks.append(pd.DataFrame.from_records([
-                        {**row['source_payload'], 'date': row['trade_date'], 'code': row['stock_code'],
+                        {**({k: v for k, v in row['source_payload'].items() if k in CONTEXT_COLUMNS}
+                            if shared_market_enabled() else row['source_payload']), 'date': row['trade_date'], 'code': row['stock_code'],
                          **{key: row[key] for key in FEATURE_COLUMNS}} for row in rows]))
         if not chunks:
             return pd.DataFrame(columns=['date', 'code', *CONTEXT_COLUMNS, *FEATURE_COLUMNS])

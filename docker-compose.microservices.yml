@@ -4,6 +4,8 @@
 x-executor-env: &executor-env
   TZ: Asia/Shanghai
   STOCK_APP_ENV: production
+  STOCK_MARKET_DATA_MODE: ${STOCK_MARKET_DATA_MODE:-personal}
+  STOCK_SHARED_DATA_ROOT: ${STOCK_SHARED_DATA_ROOT:-}
   STOCK_APP_DEPLOYMENT_MODE: compose-react
   STOCK_APP_RUNTIME_SCHEDULER_ENABLED: "0"
   STOCK_AGENT_RECOVER_INTERRUPTED_ON_START: "0"
@@ -44,6 +46,10 @@ x-executor: &executor
     postgres:
       condition: service_healthy
   volumes:
+    - type: bind
+      source: ${STOCK_SHARED_DATA_HOST_PATH:-./data}
+      target: /app/shared_market_data
+      read_only: true
     - ./runtime_data/users:/app/user_workspaces
     - ./data:/app/data
     - ./models:/app/models

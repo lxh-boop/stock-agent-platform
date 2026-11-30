@@ -167,6 +167,14 @@ def _check_neo4j(*, deep: bool) -> dict[str, Any]:
 
 
 def _check_tushare() -> dict[str, Any]:
+    from core.market_scope import shared_market_enabled, SHARED_SCHEMA
+    if shared_market_enabled():
+        from database.connection import transaction
+        with transaction(scoped=False) as conn:
+            row = conn.execute('SELECT to_regclass(%s) AS name', (SHARED_SCHEMA + '.model_prediction',)).fetchone()
+            if not row['name']:
+                raise RuntimeError('shared_market_dataset_not_initialized')
+        return {"configured": True, "source": "shared_database", "personal_token_required": False}
     from core.config.secrets import resolve_secret
     from local_config import load_local_config
 

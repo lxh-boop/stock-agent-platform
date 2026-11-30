@@ -96,7 +96,7 @@ export function BacktestPage() {
     const spec=toStudySpec(form.getFieldsValue(true),kind)
     // Mutation onError reports failures. Keep the UUID for another explicit
     // attempt and consume rejection before Antd's static ActionButton sees it.
-    Modal.confirm({title:`运行${studyLabels[kind]}？`,content:`${spec.start_date} 至 ${spec.end_date}，${spec.factors.length} 个因子。只保存个人研究报告，不修改模拟盘；选择指数时可能使用本人数据源配额。`,onOk:()=>submit.mutateAsync({spec,mode:kind}).then(()=>undefined).catch(()=>undefined)})
+    Modal.confirm({title:`运行${studyLabels[kind]}？`,content:`${spec.start_date} 至 ${spec.end_date}，${spec.factors.length} 个因子。只保存个人研究报告，不修改模拟盘；指数研究需要已有的指数数据。`,onOk:()=>submit.mutateAsync({spec,mode:kind}).then(()=>undefined).catch(()=>undefined)})
   }
   const saveConfig=async(asNew:boolean)=>{
     await form.validateFields()
@@ -126,8 +126,8 @@ export function BacktestPage() {
   }catch(e){message.error(backtestError(e))}}
   return <Space direction="vertical" size="large" style={{width:'100%'}}>
     <Link to="/strategies">← 我的策略</Link>
-    <PageHeader title="策略研究" description="用本人因子数据验证策略、分析因子表现，或筛选指定交易日的股票。" />
-    {catalog.error?<Alert type="error" message={backtestError(catalog.error)} />:!catalog.data?.coverage?<Typography.Text type="secondary">{catalog.data?.message??'正在读取个人因子库…'}</Typography.Text>:<Typography.Text>可用数据：{catalog.data.coverage.start_date} ～ {catalog.data.coverage.end_date}，{catalog.data.coverage.stock_count} 只股票。</Typography.Text>}
+    <PageHeader title="策略研究" description="用可用因子数据验证策略、分析因子表现，或筛选指定交易日的股票。" />
+    {catalog.error?<Alert type="error" message={backtestError(catalog.error)} />:!catalog.data?.coverage?<Typography.Text type="secondary">{catalog.data?.message??'正在读取因子数据…'}</Typography.Text>:<Typography.Text>可用数据：{catalog.data.coverage.start_date} ～ {catalog.data.coverage.end_date}，{catalog.data.coverage.stock_count} 只股票。</Typography.Text>}
     {linkedStrategy.error&&<Alert type="error" message={backtestError(linkedStrategy.error)} />}
     <Card title={strategyId?`编辑个人策略 · 版本 ${strategyVersion??'—'}`:'新建研究'} extra={<Button onClick={openJson}>导入 / 查看 JSON 参数</Button>}>
       <Tabs activeKey={kind} onChange={value=>setKind(value as StudyKind)} items={(Object.keys(studyLabels) as StudyKind[]).map(key=>({key,label:studyLabels[key]}))} />

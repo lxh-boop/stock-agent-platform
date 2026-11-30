@@ -111,3 +111,20 @@ server_gateway.py 到 ~/.local/lib/stock-actions/server_gateway.py（保留旧�
 不要重跑 install_gateway.py，也不需要重新生成公私钥。详细步骤见 docs/MICROSERVICES.md。
 新版工作流支持 operation=deploy-split、confirmation=DEPLOY-SPLIT；deploy 仍选择单体版。
 部署会保留 PostgreSQL/Neo4j 卷与账号目录，确认无活动任务后启动独立执行服务并逐个健康检查。
+
+## 使用现有共享市场数据
+
+共享模式复用一个已核验的数据域，不复制行情、新闻、排名或 Alpha158 历史数据。
+维护人员先备份数据库，在应用环境中调用
+`database.shared_market.install_shared_market_views(conn, source_schema)` 并提交事务。
+`source_schema` 必须是已核验的现有市场数据源；安装器仅创建白名单只读视图，不能指向私有业务表。
+然后在部署环境设置 `STOCK_MARKET_DATA_MODE=shared`、
+`STOCK_SHARED_DATA_ROOT=/app/shared_market_data` 和
+`STOCK_SHARED_DATA_HOST_PATH`（源数据域的 `data` 目录绝对路径），再部署所有 API/执行服务。
+Compose 将该目录只读挂载，不挂载源用户的输出、密钥或运行目录。
+
+共享模式关闭个人行情下载及个人每日调度；数据库数据由管理员统一维护。
+策略、自定义因子定义、研究笔记、报告、模拟盘和模型凭据仍按账号隔离。
+验收应包含两个账号读取同一排名及因子、共享视图拒绝写入、新账号不创建市场数据表，
+以及个人报告和因子定义不能跨账号读取。
+已有个人市场表不自动删除；回退时将模式改为 `personal` 并重建应用容器即可恢复原数据路径。

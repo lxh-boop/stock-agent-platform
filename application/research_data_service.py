@@ -83,9 +83,9 @@ class ResearchDataService:
     def list_factor_tables(self):
         raw = self.repository.catalog()['tables']
         descriptions = {
-            'alpha158_daily': ('Alpha158 已存因子', '本人日更保存的当前公式版本因子值，不含未来标签', ['date', 'code']),
-            'market_data_daily': ('行情日表', '本人数据库已保存的日行情；不补造缺失交易日', ['date', 'code']),
-            'stock_basic': ('证券主数据', '本人证券主表的当前信息；行业等字段不是历史时点快照', ['code']),
+            'alpha158_daily': ('Alpha158 已存因子', '数据集中保存的当前公式版本因子值，不含未来标签', ['date', 'code']),
+            'market_data_daily': ('行情日表', '数据集中已保存的日行情；不补造缺失交易日', ['date', 'code']),
+            'stock_basic': ('证券主数据', '当前证券主表的当前信息；行业等字段不是历史时点快照', ['code']),
             'custom_factors': ('自定义因子', '本人已保存表达式；按指定日及以前行情即时计算，不声称已有历史因子值表', ['date', 'code']),
         }
         tables = []
@@ -98,7 +98,7 @@ class ResearchDataService:
                            'research_supported': table == 'alpha158_daily',
                            'read_mode': 'computed' if table == 'custom_factors' else 'stored'})
         return {'tables': tables, 'scope': 'current_user', 'unavailable_sources': UNAVAILABLE_SOURCES,
-                'message': '只列出当前平台可读取的数据类型；empty 表示本人尚无数据，不代表全市场数据。'}
+                'message': '只列出当前平台可读取的数据类型；empty 表示当前数据集无数据，不代表全市场数据。'}
 
     def list_factor_fields(self, tables: list[str], *, limit: int = 40, offset: int = 0):
         if not 1 <= len(tables) <= 4 or not 1 <= limit <= 80 or not 0 <= offset <= 400:
@@ -150,7 +150,7 @@ class ResearchDataService:
                 'data': output, 'returned': len(output), 'status': 'ready' if output else 'empty',
                 'source': 'stored', 'research_supported': table == 'alpha158_daily',
                 'message': ('证券主表是当前信息，输入日期不用于历史快照查询。' if table == 'stock_basic'
-                            else '仅返回指定交易日已保存的本人数据，不向前或向后填补缺失记录。')}
+                            else '仅返回指定交易日数据集中已保存的记录，不向前或向后填补缺失记录。')}
 
     def _read_custom(self, fields, *, day, code):
         custom = {item['factor_id']: item for item in self.repository.definitions() if item['source'] == 'custom'}

@@ -27,8 +27,14 @@ def get_connection(*, runtime: bool = False, scoped: bool = True):
         if owner:
             from database.user_data_schema import ensure_user_data_schema
             data_schema = ensure_user_data_schema(conn, settings, owner)
-            # 所有 DATA_TABLES 必须存在；初始化失败即报错，不能回落公共数据。
-            conn.execute(f'SET search_path TO "{data_schema}", "{schema}", public')
+            from core.market_scope import shared_market_enabled, SHARED_SCHEMA
+            if shared_market_enabled():
+                if not conn.execute("SELECT to_regclass(%s) AS name", (SHARED_SCHEMA + ".model_prediction",)).fetchone()["name"]:
+                    raise RuntimeError("shared_market_dataset_not_initialized")
+                # Only allowlisted read-only market views precede personal tables.
+                conn.execute(f'SET search_path TO "{SHARED_SCHEMA}", "{data_schema}", "{schema}", public')
+            else:
+                conn.execute(f'SET search_path TO "{data_schema}", "{schema}", public')
         else:
             conn.execute(f'SET search_path TO "{schema}", public')
         return conn

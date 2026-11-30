@@ -51,6 +51,9 @@ def due_slot(config: dict[str, Any], now: datetime) -> str:
 
 
 def dispatch_due_accounts(now: datetime | None = None) -> None:
+    from core.market_scope import shared_market_enabled
+    if shared_market_enabled():
+        return
     from application.user_daily_service import submit_personal_daily
     now = now or datetime.now(TZ)
     for row in AuthRepository().list_scheduled_accounts():
@@ -81,6 +84,9 @@ def public_status(user_id: str) -> dict[str, Any]:
     from application.user_daily_service import DAILY_TASK_TYPE
 
     cfg = normalize_schedule(AuthRepository().scheduler_settings(user_id))
+    from core.market_scope import shared_market_enabled
+    if shared_market_enabled():
+        cfg["auto_retrain_enabled"] = False
     now = datetime.now(TZ)
     plan = now.replace(hour=cfg["auto_retrain_hour"], minute=cfg["auto_retrain_minute"], second=0, microsecond=0)
     while plan <= now or not is_trading_day(plan.date()):

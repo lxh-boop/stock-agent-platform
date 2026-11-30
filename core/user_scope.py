@@ -66,6 +66,9 @@ def owned_path(value: str | Path) -> Path:
     # 调用方已经给出本人的绝对路径时不要重复嵌套。
     if path.is_absolute():
         resolved = path.resolve()
+        from core.market_scope import shared_market_enabled, shared_data_root
+        if shared_market_enabled() and resolved.is_relative_to(shared_data_root()):
+            return resolved
         if resolved.is_relative_to(root):
             return resolved
         if resolved.is_relative_to(root.parent):
@@ -78,6 +81,14 @@ def owned_path(value: str | Path) -> Path:
         relative = Path(str(path).replace("\\", "/"))
     if str(relative) == ".":
         return root
+    if relative.parts and relative.parts[0] == "data":
+        from core.market_scope import shared_market_enabled, shared_data_root
+        if shared_market_enabled():
+            shared_root = shared_data_root()
+            result = (shared_root / Path(*relative.parts[1:])).resolve()
+            if not result.is_relative_to(shared_root):
+                raise ValueError("shared_data_path_forbidden")
+            return result
     if relative.parts and relative.parts[0] in {"data", "outputs", "runtime", "logs"}:
         result = (root / relative).resolve()
         if not result.is_relative_to(root):
