@@ -31,7 +31,7 @@ def agent_browser(request):
         page = context.new_page()
         page.set_default_timeout(10000)
         state = {'decision':'','resumed':False,'release':True,'acknowledged':False,'research':None,'save_fail':False,
-                 'saved':False,'confirm_fail':False,'calls':[],'unexpected':[],'messages':[],'errors':[]}
+                 'saved':False,'confirm_fail':False,'calls':[],'unexpected':[],'messages':[],'errors':[], 'node_events':[]}
         page.on('pageerror', lambda err: state['errors'].append(str(err)))
 
         def reply(route):
@@ -76,6 +76,7 @@ def agent_browser(request):
                 else: data=[]
             elif path == '/api/v1/tasks/resume-test':
                 data=task('resume-test','agent.resume','succeeded' if state['resumed'] else 'queued')
+                data['node_events']=state['node_events']
             elif path == '/api/v1/tasks/resume-test/events':
                 if state['release']:
                     state['resumed']=True
@@ -83,7 +84,9 @@ def agent_browser(request):
                     done=task('resume-test','agent.resume','succeeded')
                     done['result']={'success':True,'run_id':'run-fixture','answer':'研究请求已提交' if state['decision']=='approved' else '已拒绝本次研究操作'}
                     stream='event: task-complete\ndata: '+json.dumps({'task':done})+'\n\n'
-                else: stream='event: task-event\ndata: '+json.dumps({'task_id':'resume-test','sequence':1,'event_type':'started','data':{'message':'恢复审批中'},'created_at':'2026-11-18'})+'\n\n'
+                else:
+                    events=state['node_events'] or [{'task_id':'resume-test','sequence':1,'event_type':'started','data':{'message':'恢复审批中'},'created_at':'2026-11-18'}]
+                    stream=''.join('id: '+str(event['sequence'])+'\nevent: task-event\ndata: '+json.dumps(event)+'\n\n' for event in events)
                 route.fulfill(content_type='text/event-stream',body=stream); return
             elif path == '/api/v1/tasks/research-test/events':
                 done=task('research-test','backtest.run','succeeded')
@@ -190,4 +193,25 @@ def test_agent_confirmation_error_preserves_input_and_same_request(agent_browser
     controls=[body for _,path,body in state['calls'] if path.endswith('/confirm')]
     assert len(controls)==2 and controls[0]['request_id']==controls[1]['request_id']
     assert controls[0]['idempotency_key']==controls[1]['idempotency_key']
+
+
+def test_agent_nodes_update_before_run_finishes_and_survive_refresh(agent_browser):
+    from playwright.sync_api import expect
+    page,state=agent_browser
+    def node(sequence, ident, status, label):
+        return {'task_id':'resume-test','sequence':sequence,'event_type':'node','created_at':'2026-11-18',
+                'data':{'node_id':ident,'kind':'tool','label':label,'status':status,'duration_ms':1200}}
+    state['release']=False
+    state['node_events']=[node(2,'first','succeeded','读取共享排名'), node(3,'second','running','查询新闻')]
+    decide(page)
+    panel=page.get_by_test_id('agent-task-panel')
+    expect(panel.locator('[data-node-status="succeeded"]')).to_have_count(1)
+    expect(panel.locator('[data-node-status="running"]')).to_have_count(1)
+    expect(panel.locator('[role="progressbar"]')).to_have_count(0)
+    state['node_events'].append(node(4,'second','succeeded','查询新闻'))
+    expect(panel.locator('[data-node-status="succeeded"]')).to_have_count(2)
+    expect(page.get_by_test_id('agent-composer-input')).to_be_disabled()
+    page.reload()
+    expect(page.get_by_test_id('agent-task-panel').locator('[data-node-status="succeeded"]')).to_have_count(2)
+    assert not state['resumed']
 

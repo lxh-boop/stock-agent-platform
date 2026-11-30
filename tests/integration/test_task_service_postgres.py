@@ -19,6 +19,9 @@ def test_claim_race_recovery_cancel_and_fencing(isolated_postgres_schema):
         with ThreadPoolExecutor(max_workers=2) as pool:
             claims = list(pool.map(lambda token: store.claim_queued("research", token), ("one", "two")))
         assert claims.count(ids[2]) == 1 and claims.count(None) == 1
+        store.add_event(ids[0], 'node', {'node_id': 'model-one', 'status': 'running'})
+        store.add_event(ids[0], 'node', {'node_id': 'model-one', 'status': 'succeeded'})
+        assert [event['data']['status'] for event in store.get(ids[0])['node_events']] == ['running', 'succeeded']
         token = ("one", "two")[claims.index(ids[2])]
         assert store.owns_claim(ids[2], token)
         assert "claim_token" not in store.get(ids[2])

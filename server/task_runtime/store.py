@@ -85,9 +85,17 @@ class TaskStore:
     def get(self, task_id: str) -> dict[str, Any]:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM task_runs WHERE task_id=%s", (str(task_id),)).fetchone()
+            node_rows = conn.execute(
+                """SELECT sequence,task_id,event_type,data_json,created_at FROM task_events
+                   WHERE task_id=%s AND event_type='node' ORDER BY sequence DESC LIMIT 512""",
+                (str(task_id),)).fetchall() if row and row['task_type'] in {'agent.run', 'agent.resume'} else []
         if row is None:
             raise KeyError(f"Unknown task: {task_id}")
         item = dict(row)
+        item['node_events'] = [{
+            'sequence': int(event['sequence']), 'task_id': str(event['task_id']), 'event_type': 'node',
+            'data': self._load(event['data_json']) or {}, 'created_at': str(event['created_at']),
+        } for event in reversed(node_rows)]
         item.pop("claim_token", None)  # internal fencing credential; never return to clients
         for key in ("request_json", "metadata_json", "result_json", "error_json"):
             item[key[:-5]] = self._load(item.pop(key, None))

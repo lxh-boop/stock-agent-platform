@@ -41,6 +41,7 @@ def test_worker_preserves_result_and_marks_business_failure_without_retry(monkey
     monkeypatch.setattr(worker.threading, 'Thread', lambda **_: SimpleNamespace(start=lambda: None))
     monkeypatch.setattr(sys, 'argv', ['worker', '--task-id', 'offline-task'])
     monkeypatch.setenv('STOCK_TASK_EXECUTION_SERVICE', 'api')
+    monkeypatch.setenv('STOCK_AGENT_TASK_ID', 'offline-task')
     monkeypatch.delenv('STOCK_TASK_SECRET_B64', raising=False)
     with user_scope('alice'):
         code = worker.main()

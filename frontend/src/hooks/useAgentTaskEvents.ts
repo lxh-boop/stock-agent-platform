@@ -14,7 +14,9 @@ export function useAgentTaskEvents() {
   useEffect(() => {
     if (!ownerId || !taskId || (status && TERMINAL_TASK_STATUSES.has(status))) return
     const isCurrent = () => useAuthStore.getState().user?.user_id === ownerId && useAgentTaskStore.getState().taskId === taskId
-    const after = useAgentTaskStore.getState().lastSequence
+    const recovery = useAgentTaskStore.getState()
+    // Only IDs survive refresh; replay durable node events when memory is empty.
+    const after = recovery.events.length ? recovery.lastSequence : 0
     return connectTaskEvents(taskId, after, {
       onEvent: (event) => {
         if (!isCurrent() || event.task_id !== taskId) return
