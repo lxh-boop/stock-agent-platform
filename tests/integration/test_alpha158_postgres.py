@@ -120,3 +120,20 @@ def test_stale_signal_and_recent_query():
         with pytest.raises(ValueError, match='stale_signal'):
             refresh_alpha158(raw, as_of='2021-11-13')
         assert len(load_stored_alpha158()) == 3
+
+
+def test_exact_day_context_is_narrow_and_does_not_fall_back_to_previous_date():
+    raw = sample()
+    with user_scope(USERS[0]):
+        refresh_alpha158(raw, as_of=raw.date.max())
+        store = Alpha158Store()
+        context = store.read_market_context(signal_date=raw.date.max(), stock_codes=['000001'])
+        assert len(context) == 1 and context.iloc[0]['close'] == raw.close.iloc[-1]
+        assert list(context.columns) == ['date', 'code', 'name', 'close', 'amount', 'volume',
+                                         'pct_chg', 'ret_5', 'ret_20', 'vol_20', 'drawdown_20']
+        assert store.read_market_context(signal_date='2021-11-15').empty
+        assert store.read_market_context(signal_date=raw.date.max(), stock_codes=[]).empty
+    with user_scope(USERS[1]):
+        assert Alpha158Store().read_market_context(signal_date=raw.date.max()).empty
+        with pytest.raises(ValueError, match='owner_mismatch'):
+            store.read_market_context(signal_date=raw.date.max())

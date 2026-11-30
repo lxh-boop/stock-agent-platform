@@ -252,3 +252,100 @@ def test_provider_database_error_does_not_silently_recompute(monkeypatch):
     monkeypatch.setattr(storage,'Alpha158Store',unavailable)
     with pytest.raises(RuntimeError,match='database_unavailable'):
         latest_alpha158()
+
+
+def test_streamed_stock_refresh_matches_full_increment_and_revision(tmp_path):
+    from factor_history_stream import iter_stock_history
+    from factor_storage import refresh_alpha158_stocks
+    raw = raw_frame(n=150, codes=('000001', '000002'))
+    path = tmp_path / 'sorted.csv'
+    raw.sort_values(['code', 'date']).to_csv(path, index=False)
+    # Both updates originate from the persisted CSV, as they do in production.
+    raw = pd.read_csv(path, dtype={'code': str}, float_precision='round_trip')
+    raw['date'] = pd.to_datetime(raw['date'])
+    day = raw.date.max()
+    store = MemoryStore()
+    refresh_alpha158(raw[raw.date < day], as_of=raw[raw.date < day].date.max(), store=store)
+    raw.loc[(raw.code == '000001') & (raw.date == raw.date.iloc[80]), 'close'] += .5
+    raw.sort_values(['code', 'date']).to_csv(path, index=False)
+    groups = list(iter_stock_history(path, chunksize=17))
+    assert [g.code.nunique() for g in groups] == [1, 1]
+    stats = refresh_alpha158_stocks(iter_stock_history(path, chunksize=17), as_of=day, store=store)
+    assert stats['calculated_rows'] == 63  # 61 revision dependents and two new rows.
+    expected = build_alpha158(raw).sort_values(['code', 'date']).reset_index(drop=True)
+    actual = load_stored_alpha158(store=store)
+    np.testing.assert_allclose(actual[list(FEATURE_COLUMNS)], expected[list(FEATURE_COLUMNS)],
+                               rtol=1e-7, atol=1e-7, equal_nan=True)
+    assert refresh_alpha158_stocks(iter_stock_history(path), as_of=day, store=store)['rows_written'] == 0
+
+
+def test_stream_failure_rolls_back_earlier_stock_and_rejects_duplicate_partitions():
+    from factor_storage import refresh_alpha158_stocks
+    raw = raw_frame(n=80, codes=('000001', '000002'))
+    store = MemoryStore()
+    refresh_alpha158(raw, as_of=raw.date.max(), store=store)
+    before = deepcopy(store.rows)
+
+    def broken():
+        yield raw[raw.code == '000001'].assign(close=lambda f: f.close + 1)
+        raise RuntimeError('stock_read_failed')
+
+    with pytest.raises(RuntimeError, match='stock_read_failed'):
+        refresh_alpha158_stocks(broken(), as_of=raw.date.max(), store=store)
+    assert {k: v['hash'] for k, v in store.rows.items()} == {k: v['hash'] for k, v in before.items()}
+    one = raw[raw.code == '000001']
+    with pytest.raises(ValueError, match='unique_stock_partitions'):
+        refresh_alpha158_stocks(iter([one, one]), as_of=raw.date.max(), store=store)
+
+
+def test_streamed_history_checkpoints_resume_and_only_returns_target_day(tmp_path):
+    from factor_history_stream import sync_factor_history_streamed, iter_stock_history
+    raw = raw_frame(n=30, codes=('000001', '000002'))
+    days = sorted(raw.date.dt.strftime('%Y%m%d').unique())
+
+    class Pro:
+        def trade_cal(self, **kwargs):
+            return pd.DataFrame({'cal_date': days, 'is_open': '1'})
+
+    calls, failed = [], [False]
+
+    def fetcher(**kwargs):
+        calls.append(kwargs['trade_dates'])
+        if len(calls) == 2 and not failed[0]:
+            failed[0] = True
+            raise RuntimeError('download_failed')
+        result = raw[raw.date.dt.strftime('%Y%m%d').isin(kwargs['trade_dates'])].copy()
+        result.attrs['completed_trade_dates'] = kwargs['trade_dates']
+        return result
+
+    def normalize(frame, pool):
+        frame = frame.copy()
+        frame['date'] = pd.to_datetime(frame['date'])
+        return frame
+
+    def merge(old, new, pool):
+        return normalize(pd.concat([old, new]).drop_duplicates(['date', 'code'], keep='last'), pool).sort_values(['code', 'date'])
+
+    args = dict(pro=Pro(), token='private-test-token', stock_pool={'000001': 'a', '000002': 'b'},
+                as_of=raw.date.max(), raw_path=tmp_path/'raw.csv', source_paths=[],
+                fetcher=fetcher, normalize=normalize, merge=merge, batch_size=10, chunksize=7)
+    with pytest.raises(RuntimeError, match='download_failed'):
+        sync_factor_history_streamed(**args)
+    assert len(pd.read_csv(args['raw_path'])) == 20
+    calls.clear()
+    current, stats = sync_factor_history_streamed(**args)
+    assert len(current) == 2 and current.date.nunique() == 1
+    assert stats['requested_dates'] == 20
+    assert not set(days[:10]).intersection(day for batch in calls for day in batch)
+    groups = list(iter_stock_history(args['raw_path'], chunksize=7))
+    assert len(groups) == 2 and all(len(g) == 30 for g in groups)
+    assert not list(tmp_path.glob('.stock-history-*'))
+    assert 'private-test-token' not in args['raw_path'].with_suffix('.alpha158-coverage.json').read_text()
+    calls.clear()
+    _, stats = sync_factor_history_streamed(**args)
+    assert stats['requested_dates'] == 10
+    previous = args['raw_path'].read_bytes()
+    args['fetcher'] = lambda **kw: pd.DataFrame()
+    with pytest.raises(RuntimeError, match='incomplete_batch'):
+        sync_factor_history_streamed(**args)
+    assert args['raw_path'].read_bytes() == previous
