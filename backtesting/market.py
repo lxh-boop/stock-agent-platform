@@ -108,10 +108,11 @@ def read_snapshot(conn, spec) -> tuple[dict, dict]:
     for key in sorted(spec.indexes()):
         row = conn.execute(sql.SQL('SELECT * FROM {} WHERE index_key=%s').format(table), (key,)).fetchone()
         if not row or row['end_date'] < spec.end_date or row['start_date'] > spec.start_date:
-            raise ValueError('个人指数缓存覆盖不足，请重新运行回测')
+            raise ValueError('指数缓存覆盖不足，请检查数据覆盖区间')
         for value in row['data']:
             day = pd.Timestamp(value['date']).date()
             market.setdefault(day, {})[key] = {f: value.get(f) for f in INDEX_FIELDS}
-        source[key] = {'updated_at': row['updated_at'].isoformat(), 'source': 'personal_tushare/index_daily',
+        source[key] = {'updated_at': row['updated_at'].isoformat(),
+                       'source': 'shared_database/index_daily' if shared_market_enabled() else 'personal_tushare/index_daily',
                        'hash': hashlib.sha256(json.dumps(row['data'], sort_keys=True).encode()).hexdigest()}
     return market, source

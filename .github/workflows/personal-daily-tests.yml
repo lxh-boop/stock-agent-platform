@@ -37,5 +37,4 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install pytest pandas numpy pydantic requests pyyaml jsonschema cryptography fastapi httpx 'psycopg[binary]>=3.2,<4'
       - run: python -m pytest -q tests/unit/test_personal_daily_isolation.py tests/unit/test_account_scoped_credentials.py tests/unit/test_scheduler_trading_calendar.py tests/unit/test_scheduler_job_state.py tests/unit/test_scheduler_job_lock.py
-      - run: python -m pytest -q tests/integration/test_account_datasets_postgres.py
-      - run: python -m pytest -q tests/unit/test_shared_market_data.py tests/integration/test_shared_market_postgres.py
+      - run: python -m pytest -q tests/unit/test_shared_market_data.py tests/integration/test_account_datasets_postgres.py tests/integration/test_shared_market_postgres.py
