@@ -157,15 +157,16 @@ export function SettingsPage() {
   }
 
   return (
-    <Space direction="vertical" size="large" style={{ width: '100%' }}>
+    <div className="settings-workspace">
       <PageHeader
         title="系统设置"
         description="配置本地模型、远程大模型 API 和数据服务；敏感值只在保存请求中提交，不会由服务端回显。"
       />
 
-      <Row gutter={[16, 16]}>
-        <Col xs={24} lg={12}>
-          <Card title="业务配置">
+      <div className="settings-section-links"><a href="#settings-business">业务配置</a><a href="#settings-model">大模型配置</a><a href="#settings-data">市场数据</a><a href="#settings-effective">当前生效配置</a></div>
+      <Row gutter={[12, 12]}>
+        <Col xs={24} lg={24}>
+          <Card id="settings-business" title="业务配置">
             <Descriptions column={1}>
               <Descriptions.Item label="股票池">{settings.universe}</Descriptions.Item>
               <Descriptions.Item label="模型后端">{settings.model_backend}</Descriptions.Item>
@@ -175,7 +176,7 @@ export function SettingsPage() {
             </Descriptions>
           </Card>
         </Col>
-        <Col xs={24} lg={12}>
+        <Col xs={24} lg={24}>
           <Card title="能力状态">
             <Descriptions column={1}>
               {Object.entries(settings.feature_flags).map(([key, value]) => (
@@ -199,7 +200,7 @@ export function SettingsPage() {
       </Row>
 
       <Form form={form} layout="vertical" requiredMark={false}>
-        <Card title="大模型配置">
+        <Card id="settings-model" title="大模型配置">
           <Form.Item name="llm_mode" label="运行模式" rules={[{ required: true }]}>
             <Radio.Group optionType="button" buttonStyle="solid">
               <Radio.Button value="local">本地模型</Radio.Button>
@@ -256,10 +257,10 @@ export function SettingsPage() {
           )}
         </Card>
 
-        {sharedMarket ? <Card title="共享市场数据" style={{ marginTop: 16 }}>
+        {sharedMarket ? <Card id="settings-data" title="共享市场数据" style={{ marginTop: 16 }}>
           <Alert type="info" showIcon message="所有用户使用同一份现有数据库数据"
             description="行情、新闻、排名和基础因子由平台统一提供，无需填写个人 Tushare Token，也不会为每个用户重复下载。个人策略、研究报告、模拟盘和大模型配置仍相互隔离。" />
-        </Card> : <><Card title="Tushare 配置" style={{ marginTop: 16 }}>
+        </Card> : <><Card id="settings-data" title="Tushare 配置" style={{ marginTop: 16 }}>
           <Row gutter={[16, 0]}>
             <Col xs={24} lg={12}>
               <Form.Item label={`Token（${configuredText(tushare.custom_configured, tushare.default_available, tushare.configured)}）`} name="tushare_credential">
@@ -312,8 +313,8 @@ export function SettingsPage() {
       </Form>
 
       <Row gutter={[16, 16]}>
-        <Col xs={24} lg={12}>
-          <Card title="当前生效 LLM">
+        <Col xs={24} lg={24}>
+          <Card id="settings-effective" title="当前生效 LLM">
             <Descriptions column={1}>
               <Descriptions.Item label="模式">{settings.llm.mode || '—'}</Descriptions.Item>
               <Descriptions.Item label="Provider">{settings.llm.provider || '—'}</Descriptions.Item>
@@ -322,10 +323,10 @@ export function SettingsPage() {
             </Descriptions>
           </Card>
         </Col>
-        <Col xs={24} lg={12}>
+        <Col xs={24} lg={24}>
           <SchedulerStatusPanel settings={settings} />
         </Col>
       </Row>
-    </Space>
+    </div>
   )
 }

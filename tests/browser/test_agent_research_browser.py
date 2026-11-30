@@ -244,3 +244,20 @@ def test_agent_compact_layout_keeps_composer_visible(agent_browser):
     expect(page.get_by_label('执行与详情', exact=True)).to_be_hidden()
     page.get_by_role('button', name='节点 / 详情', exact=True).click()
     expect(page.get_by_label('执行与详情', exact=True)).to_be_visible()
+
+def test_agent_message_scroll_preserves_auto_hiding_navigation(agent_browser):
+    from playwright.sync_api import expect
+    page, state = agent_browser
+    state['messages'] = [{'message_id':'nav-message','role':'assistant','created_at':'2026-11-30T06:00:00Z',
+                          'content':'\n\n'.join(['长对话滚动验证'] * 100)}]
+    page.reload()
+    messages = page.get_by_test_id('agent-message-list')
+    expect(messages).to_contain_text('长对话滚动验证')
+    messages.evaluate('(el) => el.scrollTop = 200')
+    expect(page.locator('#app-navigation-header')).to_have_class(__import__('re').compile('app-header--collapsed'))
+    page.get_by_role('button', name=__import__('re').compile('展开导航')).click()
+    expect(page.locator('#app-navigation-header')).not_to_have_class(__import__('re').compile('app-header--collapsed'))
+    messages.evaluate('(el) => el.scrollTop = 400')
+    expect(page.locator('#app-navigation-header')).to_have_class(__import__('re').compile('app-header--collapsed'))
+    messages.evaluate('(el) => el.scrollTop = 0')
+    expect(page.locator('#app-navigation-header')).not_to_have_class(__import__('re').compile('app-header--collapsed'))

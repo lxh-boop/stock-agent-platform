@@ -1,4 +1,5 @@
-import { Alert, Card, Col, Descriptions, Row, Space, Statistic, Typography } from 'antd'
+import { PageHeader } from '../components/common/PageHeader'
+import { Alert, Card, Col, Descriptions, Row, Space, Statistic } from 'antd'
 import { useApiHealth } from '../hooks/useApiHealth'
 import { PageLoading } from '../components/common/PageLoading'
 import { errorMessage } from '../api/errors'
@@ -10,12 +11,7 @@ export function HealthPage() {
 
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <div>
-        <Typography.Title level={2}>React 基础设施与公共合同</Typography.Title>
-        <Typography.Paragraph type="secondary">
-          React 已成为正式前端入口。所有页面通过 Nginx 同源代理调用 FastAPI，并继续遵守已冻结的 HTTP、Task 和 SSE 合同。
-        </Typography.Paragraph>
-      </div>
+      <PageHeader title="React 基础设施与公共合同" description="通过同源 API 查看服务健康和公共合同。" />
       <Row gutter={[16, 16]}>
         <Col xs={24} md={8}><Card><Statistic title="API 状态" value="已连接" valueStyle={{ color: '#16a34a' }} /></Card></Col>
         <Col xs={24} md={8}><Card><Statistic title="API 版本" value={health.data.version} /></Card></Col>

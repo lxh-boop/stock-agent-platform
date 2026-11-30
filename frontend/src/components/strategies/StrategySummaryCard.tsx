@@ -1,4 +1,4 @@
-import { Button, Card, Space, Tag, Typography } from 'antd'
+import { Button, Space, Tag, Typography } from 'antd'
 import type { StrategyEquityPoint, StrategyWorkspaceItem } from '../../types/strategies'
 import { benchmarkLabels, strategyFactorLabel, strategyIsRunning, strategyNumber, strategyPercent } from '../../utils/strategies'
 import { formatTaskTime } from '../../utils/taskTime'
@@ -39,25 +39,23 @@ export function StrategySummaryCard({ strategy, busy, onOpen, onRerun, onDelete 
   const report = strategy.latest_report
   const metrics = report?.metrics
   const oldVersion = report && strategy.latest_run_version !== strategy.version
-  return <Card className="strategy-summary-card" title={<Button type="link" className="strategy-card-title" onClick={onOpen}>{strategy.spec.name}</Button>}
-    extra={<StrategyStatus status={strategy.status} />}>
-    <Typography.Paragraph type="secondary" className="strategy-card-subtitle">
-      {strategy.spec.stock_codes?.length ? `${strategy.spec.stock_codes.length} 只指定股票` : '本人数据库股票池'}
-      {' · '}{strategy.spec.rebalance_days ? `每 ${strategy.spec.rebalance_days} 日调仓` : '条件触发调仓'}
-      {' · '}{benchmarkLabels[strategy.spec.benchmark ?? 'pool']}
-    </Typography.Paragraph>
-    <Space wrap size={[4, 6]}>{strategy.spec.factors.map((factor, index) => <Tag key={factor.field}>{strategyFactorLabel(strategy.spec, index)}</Tag>)}</Space>
-    <div className="strategy-report-caption">{report ? `上次成功回测 · 版本 ${strategy.latest_run_version ?? '—'}${oldVersion ? '（当前配置待回测）' : ''}` : '尚无已完成的回测报告'}</div>
-    <div className="strategy-card-metrics">
-      {[['年化收益', strategyPercent(metrics?.annual_return)], ['最大回撤', strategyPercent(metrics?.max_drawdown)],
-        ['夏普比率', strategyNumber(metrics?.sharpe)], ['卖出笔胜率', strategyPercent(metrics?.sell_win_rate)]].map(([label, value]) =>
-        <div key={label}><span>{label}</span><strong>{value}</strong></div>)}
+  return <article className="strategy-summary-card">
+    <div className="strategy-row-identity">
+      <Button type="link" className="strategy-card-title" onClick={onOpen}>{strategy.spec.name}</Button>
+      <div><StrategyStatus status={strategy.status} /></div>
+      <Typography.Text type="secondary" className="strategy-row-version">{report ? `报告 v${strategy.latest_run_version ?? '—'}${oldVersion ? ' · 当前配置待回测' : ''}` : '尚无已完成的回测报告'}</Typography.Text>
+      {strategy.error && <Typography.Paragraph type="danger" ellipsis={{ rows: 2, tooltip: true }}>{strategy.error}</Typography.Paragraph>}
     </div>
+    <div className="strategy-row-factors"><Space wrap size={[2, 4]}>{strategy.spec.factors.map((factor, index) => <Tag key={factor.field}>{strategyFactorLabel(strategy.spec, index)}</Tag>)}</Space>
+      <div className="strategy-row-version">{strategy.spec.rebalance_days ? `每 ${strategy.spec.rebalance_days} 日调仓` : '条件触发调仓'} · {benchmarkLabels[strategy.spec.benchmark ?? 'pool']}</div>
+    </div>
+    {[['年化收益', strategyPercent(metrics?.annual_return)], ['最大回撤', strategyPercent(metrics?.max_drawdown)],
+      ['夏普比率', strategyNumber(metrics?.sharpe)], ['卖出笔胜率', strategyPercent(metrics?.sell_win_rate)]].map(([label, value]) =>
+      <div className="strategy-row-metric" key={label}><span>{label}</span><strong>{value}</strong></div>)}
     <StrategySparkline rows={report?.equity ?? []} />
-    {strategy.error && <Typography.Paragraph type="danger" ellipsis={{ rows: 2, tooltip: true }}>{strategy.error}</Typography.Paragraph>}
-    <div className="strategy-card-footer"><Typography.Text type="secondary">更新于 {formatTaskTime(strategy.updated_at)}</Typography.Text>
-      <Space wrap><Button aria-label="详情" onClick={onOpen}>详情</Button><Button onClick={onRerun} loading={busy} disabled={running}>{strategy.status === 'failed' || strategy.status === 'timed_out' ? '重试回测' : '重新回测'}</Button>
-        <Button aria-label="删除" danger onClick={onDelete} disabled={running || busy}>删除</Button></Space>
+    <div className="strategy-row-actions"><Typography.Text type="secondary">{formatTaskTime(strategy.updated_at)}</Typography.Text>
+      <Space wrap size={4}><Button size="small" aria-label="详情" onClick={onOpen}>详情</Button><Button size="small" onClick={onRerun} loading={busy} disabled={running}>{strategy.status === 'failed' || strategy.status === 'timed_out' ? '重试回测' : '重新回测'}</Button>
+        <Button size="small" aria-label="删除" danger onClick={onDelete} disabled={running || busy}>删除</Button></Space>
     </div>
-  </Card>
+  </article>
 }

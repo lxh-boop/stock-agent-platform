@@ -164,7 +164,7 @@ export function StrategiesPage() {
     {list.error ? <Alert type="error" showIcon message="策略列表加载失败" description={errorMessage(list.error)} action={<Button onClick={() => void list.refetch()}>重试加载</Button>} />
       : list.isLoading ? <PageLoading />
         : !rows.length ? <Card><Empty description="还没有保存的策略"><Typography.Paragraph type="secondary">在 AI Agent 中完成回测后，将真实报告保存到这里。已有模拟账户可以从“历史模拟账户”查看。</Typography.Paragraph><Button type="primary" disabled={!catalog.data?.coverage} onClick={() => setShowNew(true)}>新建策略</Button></Empty></Card>
-          : <><div className="strategy-grid">{rows.map(strategy => <StrategySummaryCard key={strategy.strategy_id} strategy={strategy}
+          : <><div className="strategy-table-heading" aria-hidden="true">{['策略名称 / 状态', '因子 / 调仓', '年化收益', '最大回撤', '夏普比率', '卖出笔胜率', '净值概览', '更新时间 / 操作'].map(label => <span key={label}>{label}</span>)}</div><div className="strategy-grid">{rows.map(strategy => <StrategySummaryCard key={strategy.strategy_id} strategy={strategy}
             busy={rerun.isPending && rerun.variables?.strategy_id === strategy.strategy_id}
             onOpen={() => setParams({ strategy: strategy.strategy_id })} onRerun={() => beginRerun(strategy)} onDelete={() => beginDelete(strategy)} />)}</div>
             <Pagination current={page} pageSize={12} total={list.data?.total ?? 0} onChange={setPage} showSizeChanger={false} hideOnSinglePage /></>}
