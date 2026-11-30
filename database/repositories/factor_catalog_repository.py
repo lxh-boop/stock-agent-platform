@@ -31,8 +31,10 @@ class FactorCatalogRepository:
         from core.factor_expressions import alpha158_definitions
 
         self._check_owner()
-        schema = conn.execute('SELECT current_schema() AS name').fetchone()['name']
-        if schema != user_schema(self.owner):
+        from core.market_scope import market_schema
+        current = conn.execute('SELECT current_schema() AS name').fetchone()['name']
+        schema = user_schema(self.owner)
+        if current not in {schema, market_schema(self.owner)}:
             raise ValueError('因子库必须使用当前账号的数据域')
         table = sql.Identifier(schema, 'factor_catalog')
         requests = sql.Identifier(schema, 'factor_catalog_requests')

@@ -58,6 +58,7 @@ export interface SchedulerSettings {
 }
 
 export interface PublicSettings {
+  market_data?: { mode: 'shared' | 'personal'; personal_download_enabled: boolean }
   universe: string
   model_backend: string
   model_version: string

@@ -7,6 +7,7 @@ from typing import Any
 
 from core.alpha158_contract import FEATURE_COLUMNS, feature_version
 from core.user_scope import current_owner, user_schema
+from core.market_scope import market_schema
 from database.connection import get_connection
 
 PRICE_FIELDS = ('open', 'high', 'low', 'close', 'volume', 'amount', 'return_1d', 'volatility_20d', 'turnover_rate')
@@ -27,7 +28,7 @@ class ResearchDataRepository:
             raise ValueError('研究数据账号上下文不匹配')
         conn = get_connection()
         try:
-            if conn.execute('SELECT current_schema() AS name').fetchone()['name'] != self.schema:
+            if conn.execute('SELECT current_schema() AS name').fetchone()['name'] != market_schema(self.owner):
                 raise ValueError('研究数据必须来自当前账号的数据域')
             conn.commit()
             conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
@@ -41,11 +42,13 @@ class ResearchDataRepository:
         from psycopg import sql
         if name not in _TABLES:
             raise ValueError('数据表不在研究读取白名单中')
-        return sql.Identifier(self.schema, name)
+        schema = self.schema if name == 'factor_catalog' else market_schema(self.owner)
+        return sql.Identifier(schema, name)
 
     def _exists(self, conn, name):
         self._table(name)
-        return bool(conn.execute('SELECT to_regclass(%s) AS name', (self.schema + '.' + name,)).fetchone()['name'])
+        schema = self.schema if name == 'factor_catalog' else market_schema(self.owner)
+        return bool(conn.execute('SELECT to_regclass(%s) AS name', (schema + '.' + name,)).fetchone()['name'])
 
     def _alpha_coverage(self, conn):
         from psycopg import sql

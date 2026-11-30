@@ -4,6 +4,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 from core.user_scope import user_schema
+from core.market_scope import shared_market_enabled, SHARED_TABLES
 
 # 这些旧表没有 user_id。使用同库独立 schema，避免改写所有新闻/排名 SQL。
 # 只复制结构/索引，不复制公共历史数据、不改变已有用户业务记录。
@@ -16,14 +17,15 @@ DATA_TABLES = (
     "rag_retrieval_log", "runtime_data_import_audit", "runtime_state_snapshot",
     "backtest_evaluation",
 )
-_READY: set[tuple[str, int, str, str, str]] = set()
+_READY: set[tuple[str, int, str, str, str, bool]] = set()
 _LOCK = threading.RLock()
 
 
 def ensure_user_data_schema(conn: Any, settings: Any, user_id: str) -> str:
     from psycopg import sql
     name = user_schema(user_id)
-    key = (settings.host, settings.port, settings.database, settings.app_schema, name)
+    shared = shared_market_enabled()
+    key = (settings.host, settings.port, settings.database, settings.app_schema, name, shared)
     with _LOCK:
         if key in _READY:
             return name
@@ -32,6 +34,8 @@ def ensure_user_data_schema(conn: Any, settings: Any, user_id: str) -> str:
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("dataset:" + name,))
             conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(name)))
             for table in DATA_TABLES:
+                if shared and table in SHARED_TABLES:
+                    continue
                 conn.execute(sql.SQL("CREATE TABLE IF NOT EXISTS {}.{} (LIKE {}.{} INCLUDING ALL)").format(
                     sql.Identifier(name), sql.Identifier(table),
                     sql.Identifier(settings.app_schema), sql.Identifier(table),

@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 _DRIVE_PATH = re.compile(r"(?i)\b[a-z]:[\/][^\s\"']+")
 _SAFE_REASONS = {
+    "shared_market_personal_download_disabled",
     "settings_update_confirmation_required",
     "request_id_required",
     "idempotency_key_required",

@@ -65,6 +65,8 @@ services:
       AGENT_API_PORT: "8010"
       STOCK_APP_DEPLOYMENT_MODE: compose-react
       STOCK_APP_ENV: ${STOCK_APP_ENV:-production}
+      STOCK_MARKET_DATA_MODE: ${STOCK_MARKET_DATA_MODE:-personal}
+      STOCK_SHARED_DATA_ROOT: ${STOCK_SHARED_DATA_ROOT:-}
       STOCK_APP_READINESS_CACHE_SECONDS: "${STOCK_APP_READINESS_CACHE_SECONDS:-5}"
       STOCK_APP_RUNTIME_SCHEDULER_ENABLED: "${STOCK_APP_RUNTIME_SCHEDULER_ENABLED:-1}"
       TZ: Asia/Shanghai
@@ -97,6 +99,10 @@ services:
       AGENT_FLOW_TRACE: "${AGENT_FLOW_TRACE:-0}"
       AGENT_CONSOLE_TRACE: "0"
     volumes:
+      - type: bind
+        source: ${STOCK_SHARED_DATA_HOST_PATH:-./data}
+        target: /app/shared_market_data
+        read_only: true
       - type: bind
         source: ./runtime_data/users
         target: /app/user_workspaces

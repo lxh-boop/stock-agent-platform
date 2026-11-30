@@ -9,6 +9,7 @@ from uuid import UUID
 from backtesting.contracts import BacktestSpec, DataSpec, AnalysisSpec, ScreenSpec, MAX_STOCKS, ROW_KINDS, INDEX_CODES, INDEX_FIELDS
 from core.alpha158_contract import FEATURE_COLUMNS, feature_version
 from core.user_scope import current_owner, user_schema
+from core.market_scope import market_schema
 from database.connection import get_connection, transaction
 
 
@@ -21,13 +22,15 @@ def _identity():
 
 def _tables():
     from psycopg import sql
-    _, schema = _identity()
+    owner, _ = _identity()
+    schema = market_schema(owner)
     return (sql.Identifier(schema, 'alpha158_daily'), sql.Identifier(schema, 'alpha158_state'))
 
 
 def _coverage(conn):
     from psycopg import sql
-    _, schema = _identity()
+    owner, _ = _identity()
+    schema = market_schema(owner)
     exists = conn.execute('SELECT to_regclass(%s) AS t', (schema + '.alpha158_state',)).fetchone()['t']
     if not exists:
         return None
@@ -52,7 +55,7 @@ def catalog() -> dict:
     return {'fields': list(FEATURE_COLUMNS), 'coverage': coverage,
             'max_stocks': MAX_STOCKS, 'max_positions': 50, 'indexes': INDEX_CODES, 'index_fields': INDEX_FIELDS,
             'schemas': {k: m.model_json_schema() for k, m in [('backtest', BacktestSpec), ('analysis', AnalysisSpec), ('screen', ScreenSpec)]},
-            'message': '' if coverage else '个人因子库为空或版本未更新，请先运行一次我的日更。'}
+            'message': '' if coverage else '当前因子数据集为空或版本未更新。'}
 
 
 @contextmanager
@@ -66,9 +69,9 @@ def snapshot(spec: DataSpec) -> Iterator[tuple[dict, Iterator]]:
         conn.execute("SET LOCAL statement_timeout = '120s'")
         meta = _coverage(conn)
         if not meta:
-            raise ValueError('个人因子库为空或版本未更新，请先运行我的日更')
+            raise ValueError('当前因子数据集为空或版本未更新')
         if str(spec.start_date) < meta['start_date'] or str(spec.end_date) > meta['end_date']:
-            raise ValueError(f"回测区间超出本人可用数据：{meta['start_date']} 至 {meta['end_date']}")
+            raise ValueError(f"回测区间超出可用数据：{meta['start_date']} 至 {meta['end_date']}")
         table, _ = _tables()
         where = sql.SQL('feature_version=%s AND trade_date BETWEEN %s AND %s')
         params = [meta['feature_version'], spec.start_date, spec.end_date]
@@ -82,7 +85,7 @@ def snapshot(spec: DataSpec) -> Iterator[tuple[dict, Iterator]]:
         if count > MAX_STOCKS:
             raise ValueError(f'当前回测股票池上限 {MAX_STOCKS}，请明确缩小股票范围')
         if universe is not None and count < len(universe):
-            raise ValueError('部分指定股票在区间内没有个人因子数据，不能静默忽略')
+            raise ValueError('部分指定股票在区间内没有因子数据，不能静默忽略')
         # 在同一快照中取得已保存的指数；行情/指标/因子均不跨账号。
         from backtesting.market import read_snapshot
         markets, sources = read_snapshot(conn, spec)

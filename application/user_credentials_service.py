@@ -82,6 +82,8 @@ def get_user_llm_settings(user_id: str):
 
 
 def get_user_tushare_token(user_id: str) -> str:
+    from core.market_scope import require_personal_market_download
+    require_personal_market_download()
     data = AuthRepository().account_settings(user_id)
     token = decrypt_credential(data["tushare_token_ciphertext"])
     if not token:
@@ -140,6 +142,14 @@ def public_settings_for_user(user_id: str) -> dict[str, Any]:
             "default_available": False,
         },
     }
+    from core.market_scope import shared_market_enabled
+    shared["market_data"] = {"mode": "shared" if shared_market_enabled() else "personal",
+                             "personal_download_enabled": not shared_market_enabled()}
+    if shared_market_enabled():
+        shared["configuration"]["tushare"] = {
+            "configured": False, "custom_configured": False, "default_available": False,
+        }
+        shared["credentials"]["tushare_configured"] = False
     return shared
 
 
@@ -169,6 +179,11 @@ def save_settings_for_user(user_id: str, *, is_admin: bool, values: dict[str, An
 
     if not values.get("confirmed"):
         raise ValueError("settings_update_confirmation_required")
+    from core.market_scope import shared_market_enabled
+    if shared_market_enabled():
+        if values.get("tushare_credential") or values.get("scheduler_enabled"):
+            raise ValueError("shared_market_personal_download_disabled")
+        values = {**values, "scheduler_enabled": False}
     mode = str(values.get("llm_mode") or "api")
     config = {
         "llm_mode": mode,

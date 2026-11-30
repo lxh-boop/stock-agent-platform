@@ -28,6 +28,8 @@ def _tushare_module():
 def get_token(token: str | None = None) -> str:
     from core.user_scope import current_owner
     if current_owner():
+        from core.market_scope import require_personal_market_download
+        require_personal_market_download()
         from application.user_credentials_service import get_user_tushare_token
         return str(token).strip() if token else get_user_tushare_token(current_owner())
     try:

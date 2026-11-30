@@ -1,6 +1,7 @@
 import { useEffect, useMemo } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  Alert,
   Button,
   Card,
   Checkbox,
@@ -143,6 +144,7 @@ export function SettingsPage() {
   const api = settings.configuration.api
   const local = settings.configuration.local
   const tushare = settings.configuration.tushare
+  const sharedMarket = settings.market_data?.mode === 'shared'
 
   const submit = async () => {
     const values = await form.validateFields()
@@ -158,7 +160,7 @@ export function SettingsPage() {
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
       <PageHeader
         title="系统设置"
-        description="配置本地模型、远程大模型 API 和 Tushare；敏感值只在保存请求中提交，不会由服务端回显。"
+        description="配置本地模型、远程大模型 API 和数据服务；敏感值只在保存请求中提交，不会由服务端回显。"
       />
 
       <Row gutter={[16, 16]}>
@@ -181,9 +183,9 @@ export function SettingsPage() {
                   <Tag color={value ? 'success' : 'default'}>{value ? '开启' : '关闭'}</Tag>
                 </Descriptions.Item>
               ))}
-              <Descriptions.Item label="Tushare">
-                <Tag color={tushare.configured ? 'success' : 'warning'}>
-                  {configuredText(tushare.custom_configured, tushare.default_available, tushare.configured)}
+              <Descriptions.Item label={sharedMarket ? '市场数据' : 'Tushare'}>
+                <Tag color={sharedMarket || tushare.configured ? 'success' : 'warning'}>
+                  {sharedMarket ? '共享数据库' : configuredText(tushare.custom_configured, tushare.default_available, tushare.configured)}
                 </Tag>
               </Descriptions.Item>
               <Descriptions.Item label="LLM">
@@ -254,7 +256,10 @@ export function SettingsPage() {
           )}
         </Card>
 
-        <Card title="Tushare 配置" style={{ marginTop: 16 }}>
+        {sharedMarket ? <Card title="共享市场数据" style={{ marginTop: 16 }}>
+          <Alert type="info" showIcon message="所有用户使用同一份现有数据库数据"
+            description="行情、新闻、排名和基础因子由平台统一提供，无需填写个人 Tushare Token，也不会为每个用户重复下载。个人策略、研究报告、模拟盘和大模型配置仍相互隔离。" />
+        </Card> : <><Card title="Tushare 配置" style={{ marginTop: 16 }}>
           <Row gutter={[16, 0]}>
             <Col xs={24} lg={12}>
               <Form.Item label={`Token（${configuredText(tushare.custom_configured, tushare.default_available, tushare.configured)}）`} name="tushare_credential">
@@ -299,6 +304,7 @@ export function SettingsPage() {
           </Row>
         </Card>
 
+        </>}
         <Space style={{ marginTop: 16 }}>
           <Button type="primary" loading={mutation.isPending} onClick={submit} >保存配置</Button>
           <Button onClick={() => void query.refetch()}>重新读取</Button>

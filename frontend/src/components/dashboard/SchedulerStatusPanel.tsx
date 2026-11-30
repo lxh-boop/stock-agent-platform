@@ -69,6 +69,19 @@ export function SchedulerStatusPanel({ settings }: { settings: PublicSettings })
 
   const taskBusy = Boolean(activeTask && !TERMINAL_TASK_STATUSES.has(activeTask.status))
 
+  if (settings.market_data?.mode === 'shared') {
+    return <Card title="共享数据状态">
+      <Descriptions column={1} size="small">
+        <Descriptions.Item label="数据来源">平台现有数据库（所有用户共用）</Descriptions.Item>
+        <Descriptions.Item label="当前信号日">{scheduler.latest_signal_date || '无数据'}</Descriptions.Item>
+        <Descriptions.Item label="个人自动下载">已关闭</Descriptions.Item>
+      </Descriptions>
+      <Alert type={scheduler.stale ? 'warning' : 'info'} showIcon
+        message={scheduler.stale ? '共享排名尚未更新到最近交易日' : '无需配置个人数据源'}
+        description="数据由管理员统一维护。当前使用已有数据，不创建个人行情副本；个人策略、报告和模拟盘保持独立。" />
+    </Card>
+  }
+
   return (
     <Card title="我的自动更新运行状态">
       <Descriptions column={1} size="small">

@@ -16,6 +16,7 @@ class PublicSettingsData(BaseModel):
     llm: dict[str, Any] = Field(default_factory=dict)
     configuration: dict[str, Any] = Field(default_factory=dict)
     scheduler: dict[str, Any] = Field(default_factory=dict)
+    market_data: dict[str, Any] = Field(default_factory=dict)
     read_only: bool = False
 
 

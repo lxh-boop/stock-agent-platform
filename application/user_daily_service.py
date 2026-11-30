@@ -30,6 +30,8 @@ def account_lock(user_id: str, purpose: str):
 def submit_personal_daily(user_id: str, *, source: str = "manual", slot: str = "",
                           session_id: str = "", force: bool = True) -> dict[str, Any]:
     user = validate_owner(user_id)
+    from core.market_scope import require_personal_market_download
+    require_personal_market_download()
     from application.user_credentials_service import get_user_tushare_token
     from server.api.tasks import task_manager
     with user_scope(user), account_lock(user, "submit"):
@@ -55,6 +57,8 @@ def submit_personal_daily(user_id: str, *, source: str = "manual", slot: str = "
 
 def run_personal_daily(user_id: str, *, force: bool = True, source: str = "manual") -> dict[str, Any]:
     user = validate_owner(user_id)
+    from core.market_scope import require_personal_market_download
+    require_personal_market_download()
     if current_owner() != user:
         raise ValueError("daily_task_owner_mismatch")
     # 在 Task Worker 进程中执行，因此 cwd 与继承到子进程的身份都已经隔离。

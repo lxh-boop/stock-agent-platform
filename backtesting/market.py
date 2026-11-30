@@ -7,6 +7,7 @@ import pandas as pd
 from backtesting.contracts import INDEX_CODES, INDEX_FIELDS
 from backtesting.signals import finite
 from core.user_scope import current_owner, user_schema
+from core.market_scope import shared_market_enabled, market_schema
 from database.connection import transaction
 
 
@@ -14,7 +15,11 @@ def _table(conn):
     from psycopg import sql
     owner = current_owner()
     if not owner: raise ValueError('个人指数数据需要登录')
-    schema = user_schema(owner)
+    schema = market_schema(owner)
+    if shared_market_enabled():
+        if not conn.execute('SELECT to_regclass(%s) AS name', (schema + '.backtest_index_cache',)).fetchone()['name']:
+            raise ValueError('共享数据库尚无指数行情，请选择不使用指数的研究配置，或联系管理员统一补充。')
+        return sql.Identifier(schema, 'backtest_index_cache')
     conn.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', ('backtest-market:' + schema,))
     table = sql.Identifier(schema, 'backtest_index_cache')
     conn.execute(sql.SQL('''CREATE TABLE IF NOT EXISTS {} (
@@ -59,6 +64,10 @@ def prepare(spec, *, cancelled=lambda: False, client=None) -> None:
         with transaction() as conn:
             table = _table(conn)
             cached = conn.execute(sql.SQL('SELECT * FROM {} WHERE index_key=%s').format(table), (key,)).fetchone()
+        if shared_market_enabled():
+            if cached and cached['start_date'] <= start and cached['end_date'] >= end:
+                continue
+            raise ValueError('共享指数行情未覆盖研究区间，请联系管理员统一补充；不会下载个人副本。')
         if cached and cached['start_date'] <= start and cached['end_date'] >= end:
             continue
         # 每次需要扩展时重取完整请求区间，不以缓存最早/最晚日期冒充中间无缺口。
@@ -94,15 +103,16 @@ def prepare(spec, *, cancelled=lambda: False, client=None) -> None:
 def read_snapshot(conn, spec) -> tuple[dict, dict]:
     from psycopg import sql
     if not spec.indexes(): return {}, {}
-    table = sql.Identifier(user_schema(current_owner()), 'backtest_index_cache')
+    table = sql.Identifier(market_schema(current_owner()), 'backtest_index_cache')
     market, source = {}, {}
     for key in sorted(spec.indexes()):
         row = conn.execute(sql.SQL('SELECT * FROM {} WHERE index_key=%s').format(table), (key,)).fetchone()
         if not row or row['end_date'] < spec.end_date or row['start_date'] > spec.start_date:
-            raise ValueError('个人指数缓存覆盖不足，请重新运行回测')
+            raise ValueError('指数缓存覆盖不足，请检查数据覆盖区间')
         for value in row['data']:
             day = pd.Timestamp(value['date']).date()
             market.setdefault(day, {})[key] = {f: value.get(f) for f in INDEX_FIELDS}
-        source[key] = {'updated_at': row['updated_at'].isoformat(), 'source': 'personal_tushare/index_daily',
+        source[key] = {'updated_at': row['updated_at'].isoformat(),
+                       'source': 'shared_database/index_daily' if shared_market_enabled() else 'personal_tushare/index_daily',
                        'hash': hashlib.sha256(json.dumps(row['data'], sort_keys=True).encode()).hexdigest()}
     return market, source
