@@ -19,6 +19,7 @@ export function ConversationList({
   onRename: (conversationId: string, title: string) => void
   onDelete: (conversationId: string) => void
 }) {
+  const [search, setSearch] = useState('')
   const [renameTarget, setRenameTarget] = useState<AgentSession | null>(null)
   const [renameValue, setRenameValue] = useState('')
 
@@ -38,9 +39,10 @@ export function ConversationList({
       <Typography.Text strong>会话</Typography.Text>
       <Button type="primary" size="small" onClick={onCreate} data-testid="agent-create-session">新建</Button>
     </div>
+    <Input.Search className="agent-session-search" size="small" aria-label="搜索会话" placeholder="搜索会话" allowClear value={search} onChange={event => setSearch(event.target.value)} />
     <List
       loading={loading}
-      dataSource={sessions}
+      dataSource={sessions.filter(item => (item.title || '').toLowerCase().includes(search.trim().toLowerCase()))}
       locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无会话" /> }}
       renderItem={(item) => {
         const active = item.conversation_id === activeId

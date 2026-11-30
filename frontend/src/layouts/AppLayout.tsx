@@ -115,7 +115,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
   }
 
   return (
-    <Layout className="app-shell">
+    <Layout className={`app-shell${location.pathname === '/agent' ? ' app-shell--agent' : ''}`}>
       {headerCollapsed && (
         <button
           ref={revealRef}
