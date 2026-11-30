@@ -230,3 +230,4 @@ body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSyst
   .app-shell--agent .app-header-actions .ant-btn { font-size:10px; padding:0 5px; height:26px; }
   .app-shell--agent .app-user-menu { max-width:75px; }
 }
+.agent-page .agent-session-search { width:calc(100% - 20px); margin:8px 10px; }
