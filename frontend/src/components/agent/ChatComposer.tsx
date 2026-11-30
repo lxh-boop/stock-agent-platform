@@ -3,13 +3,6 @@ import { useEffect, useRef, useState } from 'react'
 
 export interface StrategyDraft { text: string; prefillId: string }
 
-const QUICK_QUESTIONS = [
-  '查看我的策略和最近回测',
-  '查看本人可用因子和数据日期范围',
-  '分析贵州茅台',
-  '查看每日自动更新和调度状态',
-]
-
 export function ChatComposer({
   disabled,
   loading,
@@ -52,38 +45,29 @@ export function ChatComposer({
     }
   }
 
-  return <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+  return <div className="agent-composer-inner">
     {pendingDraft && <Space wrap data-testid="strategy-draft-conflict">
       <Typography.Text>策略草稿已准备好，当前输入已保留。</Typography.Text>
       <Button disabled={busy} onClick={() => { setValue(pendingDraft.text); setPendingDraft(null) }}>使用策略草稿替换输入</Button>
       <Button onClick={() => setPendingDraft(null)}>忽略草稿</Button>
     </Space>}
-    <Space wrap>
-      <Typography.Text type="secondary">快捷提问：</Typography.Text>
-      {QUICK_QUESTIONS.map((item) => <Button
-        key={item}
-        size="small"
-        disabled={disabled || busy}
-        onClick={() => void submit(item)}
-      >{item}</Button>)}
-    </Space>
+    <div className="agent-input-box">
     <Input.TextArea
       value={value}
       onChange={(event) => setValue(event.target.value)}
-      autoSize={{ minRows: 3, maxRows: 8 }}
+      autoSize={{ minRows: 2, maxRows: 6 }}
       maxLength={20_000}
       placeholder="请输入问题，例如：研究 MA5 因子策略，或查看最近回测报告"
       data-testid="agent-composer-input"
       disabled={disabled}
       onPressEnter={(event) => {
-        if (!event.shiftKey) {
+        if (!event.shiftKey && !event.nativeEvent?.isComposing) {
           event.preventDefault()
           void submit()
         }
       }}
     />
     <div className="agent-composer-actions">
-      <Typography.Text type="secondary">Enter 发送，Shift + Enter 换行</Typography.Text>
       <Button
         type="primary"
         loading={busy}
@@ -92,5 +76,6 @@ export function ChatComposer({
       data-testid="agent-send-button"
       >发送</Button>
     </div>
-  </Space>
+    </div>
+  </div>
 }

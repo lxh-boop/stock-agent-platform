@@ -12,10 +12,10 @@ export function ChatMessageList({
   onSelectRun: (runId: string) => void
 }) {
   if (!messages.length) {
-    return <Empty
+    return <div className="agent-chat-messages agent-chat-empty"><Empty
       image={Empty.PRESENTED_IMAGE_SIMPLE}
       description="当前会话还没有消息，可以直接输入问题。"
-    />
+    /></div>
   }
 
   return <div className="agent-chat-messages" data-testid="agent-message-list">
@@ -26,10 +26,10 @@ export function ChatMessageList({
         className={`agent-chat-row ${assistant ? 'agent-chat-row--assistant' : 'agent-chat-row--user'}`}
       >
         <div className="agent-chat-bubble">
-          <Space direction="vertical" size={8} style={{ width: '100%' }}>
-            <Space wrap>
+          <Space direction="vertical" size={4} style={{ width: '100%' }}>
+            <Space wrap className="agent-message-meta">
               <Tag color={assistant ? 'blue' : 'green'}>{assistant ? 'AI Agent' : '用户'}</Tag>
-              <Typography.Text type="secondary">{item.created_at}</Typography.Text>
+              <Typography.Text type="secondary">{new Date(item.created_at).toLocaleString('zh-CN', { hour12: false })}</Typography.Text>
               {item.run_id ? <Button
                 size="small"
                 type={selectedRunId === item.run_id ? 'primary' : 'default'}

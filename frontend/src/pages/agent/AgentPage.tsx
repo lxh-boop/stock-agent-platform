@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Card, Col, Empty, Row, Space, Tabs, Tag, Typography, message } from 'antd'
+import { Alert, Button, Drawer, Tabs, Tag, Typography, message } from 'antd'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { agentApi, agentRunRequest } from '../../api/agentApi'
 import { errorMessage } from '../../api/errors'
@@ -14,7 +14,6 @@ import { ConversationList } from '../../components/agent/ConversationList'
 import { PendingActionPanel } from '../../components/agent/PendingActionPanel'
 import { StrategyProposalPanel } from '../../components/agent/StrategyProposalPanel'
 import { EmptyState } from '../../components/common/EmptyState'
-import { PageHeader } from '../../components/common/PageHeader'
 import { PageLoading } from '../../components/common/PageLoading'
 import { useAgentTaskEvents } from '../../hooks/useAgentTaskEvents'
 import { isUnavailableAgentTask, useAgentTaskLookup } from '../../hooks/useAgentTaskLookup'
@@ -39,7 +38,14 @@ export function AgentPage() {
   const userId = useCurrentUserId()
   const location = useLocation(), navigate = useNavigate()
   const [strategyDraft, setStrategyDraft] = useState<StrategyDraft | null>(null)
-  const [controlTab, setControlTab] = useState('run')
+  const [controlTab, setControlTab] = useState('nodes')
+
+  const [sessionsOpen, setSessionsOpen] = useState(() => window.matchMedia('(min-width: 851px)').matches)
+  const [detailsOpen, setDetailsOpen] = useState(() => window.matchMedia('(min-width: 1051px)').matches)
+  const [focusMode, setFocusMode] = useState(false)
+  const [comfortable, setComfortable] = useState(false)
+  const [fontSize, setFontSize] = useState(13)
+  const [runOpen, setRunOpen] = useState(false)
 
   const [conversationId, setConversationId] = useState('')
   const conversationRef = useRef(conversationId)
@@ -273,24 +279,17 @@ export function AgentPage() {
     return <EmptyState title="AI Agent 会话加载失败" description={errorMessage(sessions.error)} />
   }
 
-  return <Space direction="vertical" size="large" style={{ width: '100%' }} data-testid="agent-page">
-    <PageHeader
-      title="AI Agent"
-      description="查询本人数据、研究因子和策略，查看后台任务与待确认操作。"
-    />
-    {anotherConversationTask ? <Typography.Text type="secondary">
-      会话 {storedTaskConversation.slice(-10)} 的任务正在运行；切回该会话可查看进度，本会话可继续提问。
-    </Typography.Text> : null}
-
-    <Row gutter={16} className="agent-workspace">
-      <Col xs={24} lg={6}>
-        <Card className="agent-conversation-card" styles={{ body: { padding: 0 } }}>
+  return <div className={`agent-page${focusMode ? ' agent-page--focus' : ''}${comfortable ? ' agent-page--comfortable' : ''}${sessionsOpen ? ' agent-page--sessions' : ''}${detailsOpen ? ' agent-page--details' : ''}`} style={{ '--agent-font': `${fontSize}px` } as CSSProperties} data-testid="agent-page">
+    {anotherConversationTask && <div className="agent-other-task">其他会话有任务正在运行，切回该会话可查看节点。</div>}
+    <div className="agent-workspace">
+      <aside className="agent-session-pane" aria-label="会话列表">
           <ConversationList
             sessions={sessions.data?.records ?? []}
             activeId={conversationId}
             loading={sessions.isLoading}
             onSelect={(id) => {
               setConversationId(id)
+              if (window.matchMedia('(max-width: 850px)').matches) setSessionsOpen(false)
               setSelectedRunId('')
               setMessageLimit(30)
             }}
@@ -298,27 +297,23 @@ export function AgentPage() {
             onRename={(id, title) => renameSession.mutate({ id, title })}
             onDelete={(id) => deleteSession.mutate(id)}
           />
-        </Card>
-      </Col>
-      <Col xs={24} lg={18}>
-        <Card
-          className="agent-chat-card"
-          title={<Space><Typography.Text strong>{currentSession?.title || 'AI Agent 对话'}</Typography.Text><Tag>{messages.data?.total ?? 0} 条消息</Tag></Space>}
-          extra={(messages.data?.records.length ?? 0) >= messageLimit
-            ? <Button size="small" onClick={() => setMessageLimit((value) => Math.min(100, value + 20))}>加载更早消息</Button>
-            : null}
-        >
-          <ChatMessageList
-            messages={messages.data?.records ?? []}
-            selectedRunId={selectedRunId}
-            onSelectRun={setSelectedRunId}
-          />
-          <AgentTaskProgress
-            task={agentTask?.owner_id === userId && agentTask.session_id === conversationId ? agentTask : lastExecution?.task.owner_id === userId && lastExecution.task.session_id === conversationId ? lastExecution.task : null}
-            events={agentTask?.owner_id === userId && agentTask.session_id === conversationId ? events : lastExecution?.events ?? []}
-            cancelling={cancel.isPending}
-            onCancel={() => agentTask && cancel.mutate(agentTask.task_id)}
-          />
+      </aside>
+      <section className="agent-chat-card">
+        <header className="agent-chat-heading">
+          <Button size="small" aria-expanded={sessionsOpen} onClick={() => setSessionsOpen(!sessionsOpen)}>会话</Button>
+          <Typography.Text strong ellipsis>{currentSession?.title || 'AI Agent 对话'}</Typography.Text>
+          <Tag>{messages.data?.total ?? 0} 条</Tag>
+          <div className="agent-reading-controls">
+            <select aria-label="正文字号" value={fontSize} onChange={e => setFontSize(Number(e.target.value))}>
+              {[12, 13, 14, 15].map(size => <option key={size} value={size}>{size}px</option>)}
+            </select>
+            <Button size="small" onClick={() => setComfortable(!comfortable)}>{comfortable ? '舒适' : '紧凑'}</Button>
+            <Button size="small" aria-pressed={focusMode} onClick={() => setFocusMode(!focusMode)}>{focusMode ? '退出专注' : '专注阅读'}</Button>
+            <Button size="small" aria-expanded={detailsOpen && !focusMode} onClick={() => { setFocusMode(false); setDetailsOpen(!detailsOpen) }}>节点 / 详情</Button>
+          </div>
+        </header>
+        {(messages.data?.records.length ?? 0) >= messageLimit && messageLimit < 100 && <Button type="text" size="small" onClick={() => setMessageLimit(value => Math.min(100, value + 20))}>加载更早消息</Button>}
+        <ChatMessageList messages={messages.data?.records ?? []} selectedRunId={selectedRunId} onSelectRun={id => { setSelectedRunId(id); setRunOpen(true) }} />
           <div
             className="agent-composer"
             data-task-active={String(taskActive)}
@@ -331,26 +326,22 @@ export function AgentPage() {
               onSubmit={(value) => submit.mutateAsync(value).then(() => undefined)}
             />
           </div>
-          {(pending.data?.total ?? 0) > 0 && <Button type="link" onClick={() => setControlTab('pending')}>有 {pending.data?.total} 项操作需要确认，请在下方待确认操作中处理</Button>}
-        </Card>
-      </Col>
-    </Row>
 
-    <AgentResearchTasks key={`${userId}:${conversationId}`} userId={userId} conversationId={conversationId} />
+        {(pending.data?.total ?? 0) > 0 && <Button size="small" type="link" onClick={() => { setFocusMode(false); setDetailsOpen(true); setControlTab('pending') }}>有 {pending.data?.total} 项操作需要确认</Button>}
+      </section>
+      <aside className="agent-detail-pane" aria-label="执行与详情">
+        <Tabs size="small" activeKey={controlTab} onChange={setControlTab} items={[
+          { key: 'nodes', label: '执行节点', children: <>
+          <AgentTaskProgress
+            task={agentTask?.owner_id === userId && agentTask.session_id === conversationId ? agentTask : lastExecution?.task.owner_id === userId && lastExecution.task.session_id === conversationId ? lastExecution.task : null}
+            events={agentTask?.owner_id === userId && agentTask.session_id === conversationId ? events : lastExecution?.events ?? []}
+            cancelling={cancel.isPending}
+            onCancel={() => agentTask && cancel.mutate(agentTask.task_id)}
+          />
 
-    <Card title="Agent 运行与控制中心">
-      <Tabs
-        activeKey={controlTab}
-        onChange={setControlTab}
-        items={[
-          {
-            key: 'run',
-            label: '运行详情',
-            children: <AgentRunPanel userId={userId} runId={selectedRunId} />,
-          },
-          {
-            key: 'pending',
-            label: `待确认操作（${pending.data?.total ?? 0}）`,
+            <Button size="small" onClick={() => setRunOpen(true)}>查看运行详情与来源</Button>
+          </> },
+          { key: 'pending', label: `审批 (${pending.data?.total ?? 0})`,
             children: <>{pending.error && <Alert type="error" message={errorMessage(pending.error)} action={<Button onClick={() => void pending.refetch()}>重试读取</Button>} />}<PendingActionPanel
               userId={userId}
               conversationId={conversationId}
@@ -359,24 +350,17 @@ export function AgentPage() {
                 if (useAuthStore.getState().user?.user_id !== userId || task.session_id !== conversationId) return
                 setRecovery(task.task_id, conversationId)
                 setTask(task)
-                setControlTab('run')
+                setControlTab('nodes')
               }}
             /></>,
           },
-          {
-            key: 'proposal',
-            label: '策略草稿',
-            children: <StrategyProposalPanel data={strategyProposal.data} />,
-          },
-        ]}
-      />
-    </Card>
-
-    <Alert
-      type="warning"
-      showIcon
-      message="本项目仅用于机器学习、金融数据分析和项目展示"
-      description="不构成投资建议，不用于实盘交易。Agent 生成的模拟盘写操作仍需二次确认并由服务端 WriteGateway 重新校验。"
-    />
-  </Space>
+          { key: 'proposal', label: '草稿', children: <StrategyProposalPanel data={strategyProposal.data} /> },
+          { key: 'research', label: '研究', forceRender: true, children: <AgentResearchTasks key={`${userId}:${conversationId}`} userId={userId} conversationId={conversationId} /> },
+        ]} />
+      </aside>
+    </div>
+    <Drawer title="运行详情与证据来源" open={runOpen} onClose={() => setRunOpen(false)} size="large">
+      <AgentRunPanel userId={userId} runId={selectedRunId} />
+    </Drawer>
+  </div>
 }

@@ -130,7 +130,7 @@ def agent_browser(request):
 
 
 def decide(page, confirm=True):
-    page.get_by_role('tab',name=re.compile('待确认操作')).click()
+    page.get_by_role('tab',name=re.compile('审批')).click()
     panel=page.get_by_role('tabpanel').filter(has=page.get_by_text(APPROVAL,exact=False))
     panel.get_by_role('button',name=re.compile('^确.?认$' if confirm else '^拒.?绝$')).click()
     dialog=page.get_by_role('dialog')
@@ -143,6 +143,7 @@ def test_agent_approval_research_sse_and_idempotent_save_retry(agent_browser):
     page,state=agent_browser
     assert not any(path.endswith('/confirm') for _,path,_ in state['calls'])
     decide(page)
+    page.get_by_role('tab', name='研究', exact=True).click()
     research=page.get_by_test_id('agent-research-tasks')
     expect(research.get_by_role('link',name='查看研究报告')).to_have_attribute('href',f'/strategies?report={RUN}')
     expect(page.get_by_test_id('agent-composer-input')).to_be_enabled()
@@ -175,6 +176,7 @@ def test_agent_resume_recovery_after_refresh_does_not_resubmit_approval(agent_br
     expect(page.get_by_test_id('agent-composer-input')).to_be_disabled()
     state['release']=True
     page.reload()
+    page.get_by_role('tab', name='研究', exact=True).click()
     expect(page.get_by_test_id('agent-research-tasks').get_by_role('link',name='查看研究报告')).to_be_visible()
     assert len([1 for _,path,_ in state['calls'] if path.endswith('/confirm')])==1
     assert state['resumed']
@@ -189,6 +191,7 @@ def test_agent_confirmation_error_preserves_input_and_same_request(agent_browser
     dialog=page.get_by_role('dialog')
     expect(dialog.get_by_placeholder('CONFIRM-AAAAAA')).to_have_value('CONFIRM-AAAAAA')
     dialog.get_by_role('button',name=re.compile('确认执行')).click()
+    page.get_by_role('tab', name='研究', exact=True).click()
     expect(page.get_by_test_id('agent-research-tasks').get_by_role('link',name='查看研究报告')).to_be_visible()
     controls=[body for _,path,body in state['calls'] if path.endswith('/confirm')]
     assert len(controls)==2 and controls[0]['request_id']==controls[1]['request_id']
@@ -215,3 +218,29 @@ def test_agent_nodes_update_before_run_finishes_and_survive_refresh(agent_browse
     expect(page.get_by_test_id('agent-task-panel').locator('[data-node-status="succeeded"]')).to_have_count(2)
     assert not state['resumed']
 
+
+def test_agent_compact_layout_keeps_composer_visible(agent_browser):
+    from playwright.sync_api import expect
+    page, state = agent_browser
+    state['messages'] = [{'message_id':'layout-message','role':'assistant',
+                          'created_at':'2026-11-30T06:00:00Z','content':'研究结果\n\n' + ('这是一段用于验证长对话滚动的研究内容。\n\n' * 60)}]
+    page.set_viewport_size({'width':1280,'height':720})
+    page.reload()
+    composer = page.get_by_test_id('agent-composer-input')
+    expect(page.get_by_test_id('agent-message-list')).to_contain_text('研究结果')
+    box = composer.bounding_box()
+    assert box and box['y'] + box['height'] <= 720
+    assert page.get_by_test_id('agent-message-list').bounding_box()['height'] > 450
+    expect(page.get_by_text('快捷提问：', exact=True)).to_have_count(0)
+    page.get_by_role('button', name='专注阅读', exact=True).click()
+    expect(page.get_by_label('执行与详情', exact=True)).to_be_hidden()
+    expect(page.get_by_test_id('agent-conversation-list')).to_be_hidden()
+    page.get_by_role('button', name='退出专注', exact=True).click()
+    page.set_viewport_size({'width':390,'height':844})
+    page.reload()
+    expect(composer).to_be_visible()
+    box = composer.bounding_box()
+    assert box and box['y'] + box['height'] <= 844
+    expect(page.get_by_label('执行与详情', exact=True)).to_be_hidden()
+    page.get_by_role('button', name='节点 / 详情', exact=True).click()
+    expect(page.get_by_label('执行与详情', exact=True)).to_be_visible()
