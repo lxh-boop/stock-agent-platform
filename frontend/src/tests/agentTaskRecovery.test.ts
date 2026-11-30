@@ -35,6 +35,12 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); useAgentTaskStore.getState().clear() })
 
 describe('Agent task lookup and late events', () => {
+  it('replays durable node events after refresh when only the sequence was persisted', () => {
+    useAgentTaskStore.getState().setTask(task('current'))
+    useAgentTaskStore.setState({ lastSequence: 99, events: [] })
+    useAgentTaskEvents()
+    expect(vi.mocked(connectTaskEvents).mock.calls[0][1]).toBe(0)
+  })
   it.each([403, 404])('releases a persisted task that returns HTTP %s', (status) => {
     useAgentTaskStore.getState().setRecovery('missing', 'conversation')
     useAgentTaskLookup('missing', 'conversation', 'alice', undefined, httpError(status))

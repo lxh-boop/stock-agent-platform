@@ -314,8 +314,8 @@ export function AgentPage() {
             onSelectRun={setSelectedRunId}
           />
           <AgentTaskProgress
-            task={agentTask?.session_id === conversationId ? agentTask : lastExecution?.task.session_id === conversationId ? lastExecution.task : null}
-            events={agentTask?.session_id === conversationId ? events : lastExecution?.events ?? []}
+            task={agentTask?.owner_id === userId && agentTask.session_id === conversationId ? agentTask : lastExecution?.task.owner_id === userId && lastExecution.task.session_id === conversationId ? lastExecution.task : null}
+            events={agentTask?.owner_id === userId && agentTask.session_id === conversationId ? events : lastExecution?.events ?? []}
             cancelling={cancel.isPending}
             onCancel={() => agentTask && cancel.mutate(agentTask.task_id)}
           />
