@@ -165,7 +165,7 @@ def test_ranking_page_joins_signal_date_ohlc() -> None:
         {"rank": 1, "code": "000001", "date": "2026-07-24", "raw_score": 0.1},
         {"rank": 2, "code": "600519.SH", "date": "20260724", "raw_score": 0.2},
     ])
-    service.load_signal_ohlc_data = lambda: pd.DataFrame([
+    service.load_signal_ohlc_data = lambda dates=None: pd.DataFrame([
         {"code": "000001.SZ", "date": "20260724", "open": 10.1, "high": 10.8, "low": 9.9, "close": 10.5},
         {"code": "600519", "date": "2026-07-24", "open": 1500.0, "high": 1520.0, "low": 1490.0, "close": 1512.0},
     ])
@@ -192,7 +192,7 @@ def test_ranking_page_coerces_registered_scores_and_preserves_panel_close() -> N
             "close": "43.7800026",
         }
     ])
-    service.load_signal_ohlc_data = lambda: pd.DataFrame()
+    service.load_signal_ohlc_data = lambda dates=None: pd.DataFrame()
 
     record = service.ranking_page(offset=0, limit=10)["records"].iloc[0]
     assert record["model_score"] == 0.99542964

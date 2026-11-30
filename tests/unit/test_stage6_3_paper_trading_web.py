@@ -190,7 +190,7 @@ def test_daily_history_returns_exact_positions_trades_and_same_day_ohlc(
     monkeypatch.setattr(
         web_read_service,
         "load_signal_ohlc_data",
-        lambda: pd.DataFrame(
+        lambda dates=None: pd.DataFrame(
             [
                 {
                     "date": "2026-07-28",
@@ -330,7 +330,7 @@ def test_sell_history_traces_each_prior_buy_lot_by_date_and_stock(
     monkeypatch.setattr(
         web_read_service,
         "load_signal_ohlc_data",
-        lambda: pd.DataFrame(
+        lambda dates=None: pd.DataFrame(
             [{
                 "date": "2026-07-30",
                 "code": "000001",

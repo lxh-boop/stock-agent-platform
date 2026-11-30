@@ -44,7 +44,7 @@ def test_paper_market_cache_round_trip_and_replaces_same_day_code(tmp_path) -> N
 
 
 def test_paper_history_uses_full_cached_ohlc_before_close_only_fallback(monkeypatch) -> None:
-    monkeypatch.setattr(web_read_service, "load_signal_ohlc_data", lambda: pd.DataFrame())
+    monkeypatch.setattr(web_read_service, "load_signal_ohlc_data", lambda dates=None: pd.DataFrame())
     monkeypatch.setattr(
         "portfolio.paper_market_data.load_paper_ohlc_for_date",
         lambda _date: pd.DataFrame([

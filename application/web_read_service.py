@@ -96,22 +96,16 @@ class WebReadApplicationService:
 
     @staticmethod
     def _normalized_date_series(series: Any) -> Any:
-        import pandas as pd
+        from application.support.ranking_ohlc import normalize_dates
 
-        text = series.astype(str).str.strip()
-        digits = text.str.replace(r"[^0-9]", "", regex=True).str.slice(0, 8)
-        is_compact_date = digits.str.len() == 8
-        compact = (
-            digits.str.slice(0, 4)
-            + "-"
-            + digits.str.slice(4, 6)
-            + "-"
-            + digits.str.slice(6, 8)
-        )
-        parsed = pd.to_datetime(text.where(~is_compact_date), errors="coerce").dt.strftime("%Y-%m-%d")
-        return compact.where(is_compact_date, parsed)
+        return normalize_dates(series)
 
-    def load_signal_ohlc_data(self) -> Any:
+    def load_signal_ohlc_data(self, dates: tuple[str, ...] | None = None) -> Any:
+        if dates is not None:
+            from application.support.ranking_ohlc import load_ohlc_slice
+            from config import LATEST_RAW_DATA_PATH
+
+            return load_ohlc_slice(owned_path(LATEST_RAW_DATA_PATH), dates)
         from application.dashboard_service import dashboard_service
 
         return dashboard_service.load_latest_raw_data()
@@ -137,7 +131,8 @@ class WebReadApplicationService:
             )
             return data.drop(columns=["_ranking_close"])
 
-        raw = self.load_signal_ohlc_data()
+        dates = tuple(self._normalized_date_series(data["date"]).dropna().unique())
+        raw = self.load_signal_ohlc_data(dates)
         required = {"code", "date", "open", "high", "low", "close"}
         if raw is None or getattr(raw, "empty", True) or not required.issubset(set(raw.columns)):
             data["close"] = data["_ranking_close"]
