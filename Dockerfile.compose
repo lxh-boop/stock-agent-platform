@@ -9,7 +9,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN apt-get update \
+ARG DEBIAN_MIRROR=https://mirrors.cloud.tencent.com/debian
+ARG DEBIAN_SECURITY_MIRROR=https://mirrors.cloud.tencent.com/debian-security
+
+# Keep Debian signature verification; allow another mirror via build arguments.
+RUN sed -i \
+        -e "s|http://deb.debian.org/debian-security|${DEBIAN_SECURITY_MIRROR}|g" \
+        -e "s|http://deb.debian.org/debian|${DEBIAN_MIRROR}|g" \
+        /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
