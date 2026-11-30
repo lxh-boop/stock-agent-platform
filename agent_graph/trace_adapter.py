@@ -9,6 +9,8 @@ reduced: no per-token or per-stage LLM telemetry.
 from __future__ import annotations
 
 import time
+import hashlib
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +22,7 @@ from agent_graph.runtime.recorder import (
     RUN_WAITING_FOR_APPROVAL,
     AgentRuntimeRecorder,
 )
-from agent_graph.messages_utils import json_view
+from agent_graph.runtime.artifacts import _redact
 from agent_graph.trace import trace_event
 
 
@@ -44,10 +46,11 @@ class GraphRunTracer:
             run_id=run_id,
         )
         self.steps: set[str] = set()
+        self._lock = threading.RLock()
         self.run_id = self.recorder.run_id
         trace_event(
             "agent_graph.run_started",
-            {"query": goal, "user_id": user_id, "session_id": session_id},
+            {"user_id": user_id, "session_id": session_id},
             run_id=self.run_id,
         )
 
@@ -82,23 +85,40 @@ class GraphRunTracer:
             trace_event("agent_graph.step_record_failed", {"step": step_id}, run_id=self.run_id)
 
     def record_tool_trace(self, tool_trace: list[dict[str, Any]]) -> None:
-        step_id = "agent_loop"
-        for call in list(tool_trace or []):
-            args = dict(call.get("args") or {})
-            try:
-                self.recorder.record_tool_call(
-                    step_id=step_id,
-                    tool_name=str(call.get("tool") or "unknown_tool"),
-                    arguments=args,
-                    result={"success": True, "preview": json_view(args, 400)},
-                )
-            except Exception:  # noqa: BLE001
-                pass
-        trace_event(
-            "agent_graph.agent_finished",
-            {"tool_call_count": len(list(tool_trace or []))},
-            run_id=self.run_id,
-        )
+        # Model requests are not evidence of execution. Only live middleware
+        # writes agent_tool_calls; never synthesize success from arguments.
+        trace_event("agent_graph.agent_finished", {"requested_tool_calls": len(tool_trace or [])}, run_id=self.run_id)
+
+    def record_live_tool(self, name, ident, args, payload, started, finished, elapsed):
+        stable = "call_" + hashlib.sha256(f"{self.run_id}:{ident}".encode()).hexdigest()[:24]
+        try:
+            with self._lock:
+                self.recorder.record_tool_call(step_id="agent_loop", tool_name=name,
+                    arguments=_redact(args), result=_redact(payload), started_at=started,
+                    finished_at=finished, duration_seconds=elapsed, call_id=stable,
+                    persist_artifact=False, reliability={"provider_call_id": ident, "observed": True})
+        except Exception:
+            trace_event("agent_graph.tool_telemetry_failed", {"tool": name}, run_id=self.run_id)
+
+    def record_model_call(self, *, duration_ms, usage, success, offered, error_type="", model_name=""):
+        try:
+            with self._lock:
+                prior = dict(self.recorder._run_metadata.get("model_telemetry") or {})
+                calls = int(prior.get("calls") or 0) + 1
+                observed = int(prior.get("usage_observed_calls") or 0)
+                tokens = prior.get("total_tokens")
+                if isinstance(usage, dict) and isinstance(usage.get("total_tokens"), int):
+                    observed += 1
+                    tokens = int(tokens or 0) + usage["total_tokens"]
+                self.recorder.merge_metadata({"model_telemetry": {
+                    "calls": calls, "failed_calls": int(prior.get("failed_calls") or 0) + int(not success),
+                    "usage_observed_calls": observed, "total_tokens": tokens,
+                    "duration_ms_sum": round(float(prior.get("duration_ms_sum") or 0)+duration_ms, 3),
+                    "offered_tool_count_sum": int(prior.get("offered_tool_count_sum") or 0)+offered,
+                    "last_model": model_name[:120], "last_error_type": error_type,
+                }})
+        except Exception:
+            trace_event("agent_graph.model_telemetry_failed", {}, run_id=self.run_id)
 
     def finish_agent_step(self, success: bool) -> None:
         try:
@@ -136,7 +156,7 @@ class GraphRunTracer:
             pass
         trace_event(
             "agent_graph.run_finished",
-            {"success": success, "status": status, "errors": errors[:5]},
+            {"success": success, "status": status, "error_count": len(errors)},
             run_id=self.run_id,
         )
         return self.run_id

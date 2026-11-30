@@ -25,6 +25,8 @@ class Reranker:
         self.max_length = max(64, int(max_length))
         self.model = None
         self.available = False
+        self.last_mode = "not_run"
+        self.last_error = ""
         self._load_model()
 
     def _load_model(self) -> None:
@@ -57,12 +59,22 @@ class Reranker:
             )
             for item in candidate_chunks
         ]
+        self.last_mode = "empty"
+        self.last_error = ""
         if not candidates:
             return []
 
+        scores = None
         if self.available and self.model is not None:
-            pairs = [(query, item.chunk_text) for item in candidates]
-            scores = self.model.predict(pairs)
+            try:
+                scores = self.model.predict([(query, item.chunk_text) for item in candidates])
+                if len(scores) != len(candidates):
+                    raise ValueError("reranker_score_count_mismatch")
+            except Exception as exc:
+                self.last_error = type(exc).__name__
+                scores = None
+        if scores is not None:
+            self.last_mode = "cross_encoder"
             rows = [
                 RetrievalResult(
                     **{
@@ -74,6 +86,7 @@ class Reranker:
             ]
             rows.sort(key=lambda item: item.rerank_score, reverse=True)
         else:
+            self.last_mode = "hybrid_score_fallback"
             rows = sorted(candidates, key=lambda item: item.hybrid_score, reverse=True)
             rows = [
                 RetrievalResult(

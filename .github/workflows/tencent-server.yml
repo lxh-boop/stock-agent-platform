@@ -4,17 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: 'check=connection/status; diagnose=safe categories; deploy=update API/frontend'
+        description: 'check=connection/status; diagnose=safe categories; deploy=single backend; deploy-split=independent executors'
         required: true
         default: check
         type: choice
-        options: [check, diagnose, deploy]
+        options: [check, diagnose, deploy, deploy-split]
       revision:
-        description: 'deploy only: full 40-character reviewed commit SHA from this repository'
+        description: 'deployment: full 40-character reviewed commit SHA from this repository'
         required: false
         type: string
       confirmation:
-        description: 'deploy only: type DEPLOY after reviewing the exact revision'
+        description: 'type DEPLOY for local or DEPLOY-SPLIT for distributed execution'
         required: false
         type: string
 
@@ -40,10 +40,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          case "$OPERATION" in check|diagnose|deploy) ;; *) exit 2 ;; esac
-          if [ "$OPERATION" = deploy ]; then
+          case "$OPERATION" in check|diagnose|deploy|deploy-split) ;; *) exit 2 ;; esac
+          if [[ "$OPERATION" = deploy || "$OPERATION" = deploy-split ]]; then
             [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo 'A full lowercase commit SHA is required.'; exit 2; }
-            [ "$CONFIRMATION" = DEPLOY ] || { echo 'Confirmation must be DEPLOY.'; exit 2; }
+            expected=DEPLOY
+            if [ "$OPERATION" = deploy-split ]; then expected=DEPLOY-SPLIT; fi
+            [ "$CONFIRMATION" = "$expected" ] || { echo 'Incorrect deployment confirmation.'; exit 2; }
             mkdir "$RUNNER_TEMP/source"
             git -C "$RUNNER_TEMP/source" init -q
             git -C "$RUNNER_TEMP/source" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
@@ -81,9 +83,9 @@ jobs:
             -o HostKeyAlias=stock-production -o HostKeyAlgorithms=ssh-ed25519
             -o UserKnownHostsFile="$key_dir/known_hosts"
             -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
-          if [ "$OPERATION" = deploy ]; then
+          if [[ "$OPERATION" = deploy || "$OPERATION" = deploy-split ]]; then
             checksum=$(sha256sum "$RUNNER_TEMP/source.tar.gz" | cut -d ' ' -f1)
-            ssh "${options[@]}" "$SSH_USER@$SSH_HOST" "deploy $REVISION $checksum" < "$RUNNER_TEMP/source.tar.gz"
+            ssh "${options[@]}" "$SSH_USER@$SSH_HOST" "$OPERATION $REVISION $checksum" < "$RUNNER_TEMP/source.tar.gz"
           else
             ssh "${options[@]}" "$SSH_USER@$SSH_HOST" "$OPERATION"
           fi

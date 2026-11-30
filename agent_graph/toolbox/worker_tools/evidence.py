@@ -366,6 +366,7 @@ def build_evidence_tool_definitions(
                 stock_code=code,
                 top_k=top_k,
                 output_dir=str(context.get("output_dir") or "outputs"),
+                **({"as_of_time": str(arguments["as_of_time"])} if arguments.get("as_of_time") else {}),
             ),
         )
 

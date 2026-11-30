@@ -398,7 +398,7 @@ def build_internal_system_tool_definitions(
     def get_portfolio(arguments: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         raw = _data_envelope(
             data_query_service.get_portfolio_state(
-                str(arguments.get("user_id") or context.get("user_id") or "default"),
+                str(context.get("user_id") or ""),
                 output_dir=str(context.get("output_dir") or "outputs"),
                 db_path=context.get("db_path"),
             ),
@@ -442,7 +442,7 @@ def build_internal_system_tool_definitions(
     def get_account(arguments: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         raw = _data_envelope(
             data_query_service.get_portfolio_state(
-                str(arguments.get("user_id") or context.get("user_id") or "default"),
+                str(context.get("user_id") or ""),
                 output_dir=str(context.get("output_dir") or "outputs"),
                 db_path=context.get("db_path"),
             ),
@@ -468,7 +468,7 @@ def build_internal_system_tool_definitions(
     def get_profile(arguments: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         raw = _data_envelope(
             data_query_service.get_user_profile(
-                str(arguments.get("user_id") or context.get("user_id") or "default"),
+                str(context.get("user_id") or ""),
                 output_dir=str(context.get("output_dir") or "outputs"),
                 db_path=context.get("db_path"),
             ),

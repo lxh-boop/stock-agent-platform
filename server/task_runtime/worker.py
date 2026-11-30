@@ -45,6 +45,21 @@ def main() -> int:
         store.update(args.task_id, status="failed", finished_at=utc_now(),
                      message="task_owner_scope_mismatch", error={"code": "task_owner_scope_mismatch"})
         return 1
+    claim = os.getenv("STOCK_TASK_CLAIM_TOKEN", "")
+    service = os.getenv("STOCK_TASK_EXECUTION_SERVICE", "api")
+    if task.get("execution_service", "api") != service:
+        return 1
+    if service != "api":
+        from server.task_runtime.routing import service_tasks
+        if (task["task_type"] not in service_tasks(service) or not claim
+                or not store.owns_claim(args.task_id, claim)):
+            return 1
+    if task.get("status") in TERMINAL_STATUSES:
+        return 2
+    if task.get("cancel_requested"):
+        store.update(args.task_id, status="cancelled", finished_at=utc_now(), progress=1,
+                     message="任务启动前已取消", worker_pid=None)
+        return 2
     secret_raw = os.environ.pop("STOCK_TASK_SECRET_B64", "")
     secrets: dict[str, str] = {}
     if secret_raw:
@@ -83,6 +98,14 @@ def main() -> int:
     max_retries = int(task.get("max_retries") or 0)
     task_started_monotonic = time.monotonic()
     try:
+        if service != "api":
+            from database.repositories.auth_repository import AuthRepository
+            account = AuthRepository().get_account(str(task.get("owner_id") or ""))
+            if not account or not bool(account.get("is_active")):
+                store.update(args.task_id, status="failed", finished_at=utc_now(), progress=1,
+                    message="账号不存在或已禁用", error={"code": "inactive_task_owner"}, worker_pid=None)
+                store.add_event(args.task_id, "failed", {"code": "inactive_task_owner"})
+                return 1
         store.update(
             args.task_id,
             status="running",
@@ -117,6 +140,8 @@ def main() -> int:
         while True:
             store.update(args.task_id, attempt=attempt)
             try:
+                if cancelled():
+                    raise InterruptedError("任务执行前已取消")
                 result = execute_task(
                     str(task["task_type"]),
                     dict(task.get("request") or {}),

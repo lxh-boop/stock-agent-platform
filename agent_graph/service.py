@@ -9,6 +9,7 @@ a write-approval prompt (pending-actions flow).
 from __future__ import annotations
 
 import time
+import os
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Callable
@@ -18,6 +19,7 @@ from langgraph.types import Command
 from core.llm.runtime_settings import LLMRuntimeSettings, resolve_active_llm_settings
 
 from agent_graph.graph import build_agent_graph, build_initial_messages
+from agent_graph.runtime.context_builder import load_history
 from agent_graph.messages_utils import summarize_messages
 from agent_graph.llm import build_chat_model
 from agent_graph.memory import open_checkpointer
@@ -133,9 +135,7 @@ def _invoke_with_persistence(graph, chat_model, resources, run_meta, initial_sta
             checkpointer = stack.enter_context(open_checkpointer())
         except Exception as exc:  # noqa: BLE001 - persistence is best-effort
             persistence_warnings = [f"持久化不可用，审批中断将不可恢复: {exc}"[:200]]
-        effective = graph
-        if checkpointer is not None:
-            effective = build_agent_graph(chat_model, resources, run_meta, checkpointer=checkpointer)
+        effective = graph if graph is not None and checkpointer is None else build_agent_graph(chat_model, resources, run_meta, checkpointer=checkpointer)
         final_state = dict(effective.invoke(initial_state, config=config) or {})
         if final_state.get("__interrupt__") and checkpointer is None:
             raise RuntimeError("approval_checkpoint_unavailable")
@@ -205,14 +205,23 @@ def run_langgraph_agent_request(
         )
 
     try:
-        graph = build_agent_graph(chat_model, resources, run_meta)
+        history = ""
+        enabled = os.getenv("STOCK_AGENT_DAY7_ENABLED", "1") != "0"
+        resources.context["_harness_enabled"] = enabled
+        resources.context["_tracer"] = tracer
+        tracer.recorder.merge_metadata({"harness_version": 1 if enabled else 0})
+        if enabled:
+            try:
+                history = load_history(tracer.recorder.repo, user_id=user_id, session_id=session_id, query=raw_query)
+            except Exception:
+                run_meta.setdefault("warnings", []).append("会话历史暂不可用，仅处理当前请求。")
         initial_state = {
             "query": raw_query,
             "user_id": user_id,
             "session_id": session_id,
             "reply_language": language,
             "run_id": run_id,
-            "messages": build_initial_messages({"query": raw_query, "reply_language": language}),
+            "messages": build_initial_messages({"query": raw_query, "reply_language": language, "conversation_history": history}),
         }
         config = {
             "configurable": {"thread_id": thread_id_for_run(user_id, session_id, run_id),
@@ -220,8 +229,10 @@ def run_langgraph_agent_request(
             "recursion_limit": 96,
         }
         tracer.planning()
+        tracer.running()
+        tracer.agent_loop_step()
         final_state = _invoke_with_persistence(
-            graph, chat_model, resources, run_meta, initial_state, config
+            None, chat_model, resources, run_meta, initial_state, config
         )
         return _compose_response(
             final_state=final_state,
@@ -285,6 +296,11 @@ def resume_langgraph_agent(
             output_dir=str(output_dir),
             db_path=str(db_path) if db_path else None,
         )
+        # Resume the graph topology that originally created this approval.
+        # Older pending approvals must not be rebuilt with new middleware nodes.
+        if isinstance(resources.context, dict):
+            resources.context["_harness_enabled"] = tracer.recorder._run_metadata.get("harness_version") == 1
+            resources.context["_tracer"] = tracer
         with open_checkpointer() as checkpointer:
             if checkpointer is None:
                 raise RuntimeError("checkpointer_unavailable_for_resume")
@@ -308,6 +324,8 @@ def resume_langgraph_agent(
                 answers[pending["id"]] = ({"type": "approve"} if decision == "approved" else
                     {"type": "reject", "message": reason or "用户拒绝了该操作"})
             before_invoke()
+            tracer.running(reason="approval_resumed")
+            tracer.agent_loop_step()
             final_state = dict(graph.invoke(Command(resume=answers), config=config) or {})
         return _compose_response(
             final_state=final_state,
@@ -338,7 +356,7 @@ def _compose_response(
     tracer: GraphRunTracer,
 ) -> dict[str, Any]:
     answer, tool_trace, graph_refs = summarize_messages(list(final_state.get("messages") or []))
-    warnings = list(final_state.get("warnings") or [])
+    warnings = list(final_state.get("warnings") or []) + list(run_meta.get("warnings") or [])
     errors = list(final_state.get("errors") or [])
 
     interrupted = bool(final_state.get("pending_approval")) or "__interrupt__" in final_state
@@ -404,7 +422,7 @@ def _compose_response(
             "run_total_duration_ms": duration_ms,
             "internal_tool_call_count": len(tool_trace),
             "tool_trace": tool_trace,
-            "stage_timings_ms": dict(run_meta),
+            "stage_timings_ms": {k: v for k, v in run_meta.items() if isinstance(v, (float, int))},
             "warnings": warnings,
             "errors": errors,
         },

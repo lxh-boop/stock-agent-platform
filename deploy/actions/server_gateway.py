@@ -2,7 +2,7 @@
 """Restricted SSH entry point for the existing stock_prod installation.
 
 Install OUTSIDE the deployed source tree. Only check, diagnose, and
-'deploy <commit-sha> <archive-sha256>' are accepted. Detailed output stays
+'deploy <commit-sha> <archive-sha256>' or 'deploy-split <commit-sha> <archive-sha256>' are accepted. Detailed output stays
 in private server-side files, never in public GitHub Actions logs.
 Deployment is privileged: only approve source revisions you trust.
 """
@@ -30,6 +30,8 @@ MAX_ARCHIVE = 64 * 1024 * 1024
 MAX_EXPANDED = 256 * 1024 * 1024
 STATES = {"running", "exited", "restarting", "created", "paused", "dead", "removing"}
 HEALTH = {"healthy", "unhealthy", "starting", "none"}
+EXECUTORS = ("agent-worker", "research-worker", "market-worker")
+SPLIT_FILE = "docker-compose.microservices.yml"
 
 
 class Refused(Exception):
@@ -40,7 +42,7 @@ def parse_command(command: str) -> tuple[str, ...]:
     parts = tuple(command.split())
     if parts in {("check",), ("diagnose",)}:
         return parts
-    if (len(parts) == 3 and parts[0] == "deploy"
+    if (len(parts) == 3 and parts[0] in {"deploy", "deploy-split"}
             and re.fullmatch(r"[a-f0-9]{40}", parts[1])
             and re.fullmatch(r"[a-f0-9]{64}", parts[2])):
         return parts
@@ -95,10 +97,28 @@ def unpack(archive: Path, target: Path) -> None:
             raise Refused("source_layout_invalid")
 
 
-def docker_compose(root: Path) -> list[str]:
-    return ["docker", "compose", "-p", "stock_prod", "--project-directory", str(root),
-            "-f", str(root / "docker-compose.prod.yml"),
-            "--env-file", str(APP / "deploy/server.env")]
+def docker_compose(root: Path, *, split: bool = False) -> list[str]:
+    command = ["docker", "compose", "-p", "stock_prod", "--project-directory", str(root),
+               "-f", str(root / "docker-compose.prod.yml")]
+    if split:
+        if not (root / SPLIT_FILE).is_file():
+            raise Refused("split_compose_missing")
+        command += ["-f", str(root / SPLIT_FILE)]
+    return command + ["--env-file", str(APP / "deploy/server.env")]
+
+
+def check_split_memory(env_file: Path) -> None:
+    """Require deliberate opt-in before trying the 8-GiB configuration on a smaller VM."""
+    info = Path("/proc/meminfo").read_text(encoding="utf-8")
+    match = re.search(r"^MemTotal:\s+(\d+)\s+kB", info, re.MULTILINE)
+    if not match:
+        raise Refused("host_memory_unknown")
+    if int(match[1]) < 7 * 1024**2:
+        opt_in = any(line.strip() == "STOCK_SPLIT_ALLOW_LOW_MEMORY=1"
+                     for line in env_file.read_text(encoding="utf-8").splitlines())
+        if not opt_in:
+            raise Refused("split_requires_8gib_or_explicit_low_memory_opt_in")
+        print("warning=low_memory_split_opt_in; monitor_oom_and_tune_limits", flush=True)
 
 
 class Ops:
@@ -124,8 +144,10 @@ class Ops:
         return data.decode("utf-8", errors="replace")
 
     def status(self) -> None:
-        for service in ("postgres", "neo4j", "api", "frontend"):
-            cid = self.call(f"locate_{service}", docker_compose(APP) + ["ps", "-a", "-q", service], capture=True).strip()
+        split_available = (APP / SPLIT_FILE).is_file()
+        services = ("postgres", "neo4j", "api", "frontend") + (EXECUTORS if split_available else ())
+        for service in services:
+            cid = self.call(f"locate_{service}", docker_compose(APP, split=split_available) + ["ps", "-a", "-q", service], capture=True).strip()
             if not cid or not re.fullmatch(r"[a-f0-9]{12,64}", cid):
                 print(f"service={service} state=missing", flush=True)
                 continue
@@ -143,7 +165,7 @@ class Ops:
         if not value.isdigit() or int(value) != 0:
             raise Refused("active_tasks_exist_do_not_restart")
 
-    def deploy(self, sha: str, digest: str) -> None:
+    def deploy(self, sha: str, digest: str, *, split: bool = False) -> None:
         archive = self.run / "source.tar.gz"
         total = 0
         check = hashlib.sha256()
@@ -162,8 +184,10 @@ class Ops:
         unpack(archive, source)
         if shutil.disk_usage(APP).free < 3 * 1024**3:
             raise Refused("disk_free_below_3gib")
+        if split:
+            check_split_memory(APP / "deploy/server.env")
         self.idle()
-        self.call("validate_compose", docker_compose(source) + ["config", "--quiet"])
+        self.call("validate_compose", docker_compose(source, split=split) + ["config", "--quiet"])
         # Build while the existing containers keep running; do not delete their images.
         for service in ("api", "frontend"):
             cid = self.call(f"snapshot_{service}", docker_compose(APP) + ["ps", "-q", service], capture=True).strip()
@@ -172,8 +196,8 @@ class Ops:
             image = self.call(f"save_image_{service}", ["docker", "inspect", "--format", "{{.Image}}", cid], capture=True).strip()
             (self.run / f"previous_{service}_image.txt").write_text(image + "\n")
             self.call(f"retain_image_{service}", ["docker", "image", "tag", image, f"stock_backup_{service}:{self.run.name}"])
-        self.call("build_api", docker_compose(source) + ["build", "--build-arg", "TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu", "api"], timeout=7200)
-        self.call("build_frontend", docker_compose(source) + ["build", "frontend"], timeout=1800)
+        self.call("build_api", docker_compose(source, split=split) + ["build", "--build-arg", "TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu", "api"], timeout=7200)
+        self.call("build_frontend", docker_compose(source, split=split) + ["build", "frontend"], timeout=1800)
         self.idle()
         # Private backup: stdout is redirected on the HOST, not container /tmp.
         with (self.run / "database.dump").open("wb") as out:
@@ -191,6 +215,21 @@ class Ops:
                     relative = path.relative_to(APP).as_posix()
                     if not path.is_symlink() and not protected(relative):
                         backup.add(path, arcname=relative, recursive=False)
+        # Quiesce only when changing to/from split execution. The operator must
+        # already have disabled scheduled submission and chosen a maintenance window.
+        old_split = (APP / SPLIT_FILE).is_file()
+        if split or old_split:
+            self.idle()
+            self.call("stop_frontend_for_switch", docker_compose(APP) + ["stop", "frontend"])
+            try:
+                self.idle()
+            except Exception:
+                self.call("restart_old_frontend", docker_compose(APP) + ["start", "frontend"])
+                raise
+            self.call("stop_api_for_switch", docker_compose(APP) + ["stop", "api"])
+            if old_split:
+                self.call("stop_previous_executors", docker_compose(APP, split=True) + ["stop", *EXECUTORS])
+            self.idle()
         # Preserve server.env, data, models, outputs, runtime files and all volumes.
         self.stage = "install_source"
         for path in source.rglob("*"):
@@ -207,17 +246,25 @@ class Ops:
                      "exec('from core.config.user_credentials import _cipher; _cipher()' "
                      "if Path('core/config/user_credentials.py').is_file() else 'pass'); "
                      "from database.auth_schema import ensure_auth_schema; ensure_auth_schema(); print('schema_ok')")
-        self.call("account_schema", docker_compose(APP) + ["run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "api", "-c", migration], timeout=180)
-        self.call("start_api", docker_compose(APP) + ["up", "-d", "--no-deps", "--no-build", "api"], timeout=180)
-        self.wait_healthy("api")
-        self.call("start_frontend", docker_compose(APP) + ["up", "-d", "--no-deps", "--no-build", "frontend"], timeout=180)
-        self.wait_healthy("frontend")
+        if split:
+            migration += "; from database.runtime_schema import ensure_runtime_schema; ensure_runtime_schema()"
+        dc = docker_compose(APP, split=split)
+        self.call("account_schema", dc + ["run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "api", "-c", migration], timeout=180)
+        if split:
+            self.call("start_executors", dc + ["up", "-d", "--no-deps", "--no-build", *EXECUTORS], timeout=180)
+            for executor in EXECUTORS:
+                self.wait_healthy(executor, split=True)
+        self.call("start_api", dc + ["up", "-d", "--no-deps", "--no-build", "api"], timeout=180)
+        self.wait_healthy("api", split=split)
+        self.call("start_frontend", dc + ["up", "-d", "--no-deps", "--no-build", "frontend"], timeout=180)
+        self.wait_healthy("frontend", split=split)
         (APP / "DEPLOYED_REVISION").write_text(sha + "\n")
-        print(f"deployment=success revision={sha}", flush=True)
+        (APP / "DEPLOYED_EXECUTION_MODE").write_text(("distributed" if split else "local") + "\n")
+        print(f"deployment=success revision={sha} mode={'distributed' if split else 'local'}", flush=True)
 
-    def wait_healthy(self, service: str) -> None:
+    def wait_healthy(self, service: str, *, split: bool = False) -> None:
         self.stage = f"health_{service}"
-        cid = self.call(f"locate_new_{service}", docker_compose(APP) + ["ps", "-q", service], capture=True).strip()
+        cid = self.call(f"locate_new_{service}", docker_compose(APP, split=split) + ["ps", "-q", service], capture=True).strip()
         if not re.fullmatch(r"[a-f0-9]{12,64}", cid):
             raise Refused("new_container_missing")
         for _ in range(48):
@@ -271,7 +318,7 @@ def main() -> int:
             elif parts[0] == "diagnose":
                 ops.diagnose()
             else:
-                ops.deploy(parts[1], parts[2])
+                ops.deploy(parts[1], parts[2], split=parts[0] == "deploy-split")
             return 0
         except Exception as exc:
             # Never echo exception text: it may contain secrets or source data.

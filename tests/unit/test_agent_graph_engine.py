@@ -253,3 +253,94 @@ def test_new_strategy_and_note_tools_use_real_interrupt_gate(monkeypatch,tool_na
     answers={getattr(item,'id'):{'type':decision} for item in result['__interrupt__']}
     graph.invoke(Command(resume=answers),config=config)
     assert len(seen)==(1 if decision=='approve' else 0)
+
+
+def _day7_state(query):
+    state = _initial_state(query)
+    state["messages"] = graph_module.build_initial_messages(state)
+    return state
+
+
+def test_day7_enabled_discovery_binds_real_model_schema(monkeypatch):
+    from unittest.mock import Mock
+    from agent_graph.toolbox.registry import ToolRegistry
+
+    offered = []
+    def bind(self, tools, **kwargs):
+        offered.append({t.name if hasattr(t, "name") else t.get("function", {}).get("name")
+                        for t in tools})
+        return self
+    monkeypatch.setattr(_ToolAwareFakeChatModel, "bind_tools", bind)
+    monkeypatch.setattr(graph_module, "build_research_docs_tools", lambda warnings: [])
+    monkeypatch.setenv("STOCK_AGENT_DYNAMIC_TOOLS", "1")
+    resources = _resources(ToolRegistry([_read_tool_definition("evidence.search_news", {"records": [1]})]))
+    tracer = Mock()
+    resources.context.update(_harness_enabled=True, _tracer=tracer)
+    model = _tool_loop_model([
+        AIMessage(content="", tool_calls=[{"name": "search_tools", "args": {"query": "新闻"}, "id": "d1"}]),
+        AIMessage(content="", tool_calls=[{"name": "evidence_search_news", "args": {"top_k": 1}, "id": "d2"}]),
+        AIMessage(content="证据已返回。"),
+    ])
+    graph = graph_module.build_agent_graph(model, resources, {}, checkpointer=InMemorySaver())
+    result = graph.invoke(_day7_state("查询我的持仓"), {"configurable": {"thread_id": "day7-discovery"}})
+    answer, calls, _ = summarize_messages(result["messages"])
+    assert answer == "证据已返回。"
+    assert any("search_tools" in row and "evidence_search_news" not in row for row in offered)
+    assert any("evidence_search_news" in row for row in offered)
+    assert {c["tool"] for c in calls} >= {"search_tools", "evidence_search_news"}
+    assert tracer.record_model_call.call_count == 3
+    assert any(c.args[0] == "evidence_search_news" and c.args[3]["success"] is True
+               for c in tracer.record_live_tool.call_args_list)
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_day7_enabled_hitl_keeps_real_side_effect_gate(monkeypatch, decision):
+    from dataclasses import replace
+    from agent_graph.toolbox.registry import ToolRegistry
+
+    seen = []
+    name = "database.write_portfolio_graph_context"
+    definition = replace(_gated_write_tool_definition(name), execution_handler=lambda arguments, context:
+                         seen.append(arguments) or {"success": True, "data": {"written": True}})
+    monkeypatch.setattr(graph_module, "build_research_docs_tools", lambda warnings: [])
+    monkeypatch.setenv("STOCK_AGENT_DYNAMIC_TOOLS", "0")
+    resources = _resources(ToolRegistry([definition]))
+    resources.context["_harness_enabled"] = True
+    model = _tool_loop_model([
+        AIMessage(content="", tool_calls=[{"name": "database_write_portfolio_graph_context", "args": {}, "id": "w1"}]),
+        AIMessage(content="审批已处理。"),
+    ])
+    graph = graph_module.build_agent_graph(model, resources, {}, checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "day7-hitl-" + decision}}
+    result = graph.invoke(_day7_state("写入组合图谱"), config)
+    assert result.get("__interrupt__") and not seen
+    answers = {getattr(i, "id"): {"type": decision} for i in result["__interrupt__"]}
+    result = graph.invoke(Command(resume=answers), config)
+    assert summarize_messages(result["messages"])[0]
+    assert len(seen) == int(decision == "approve")
+
+
+def test_day7_enabled_parallel_calls_respect_run_budget(monkeypatch):
+    from dataclasses import replace
+    from agent_graph.toolbox.registry import ToolRegistry
+
+    seen = []
+    name = "evidence.search_news"
+    definition = replace(_read_tool_definition(name, {"records": []}),
+                         execution_handler=lambda arguments, context:
+                         seen.append(arguments) or {"success": True, "data": {"records": []}})
+    monkeypatch.setattr(graph_module, "build_research_docs_tools", lambda warnings: [])
+    monkeypatch.setenv("STOCK_AGENT_DYNAMIC_TOOLS", "0")
+    monkeypatch.setenv("STOCK_AGENT_TOOL_LIMIT", "1")
+    resources = _resources(ToolRegistry([definition]))
+    resources.context["_harness_enabled"] = True
+    model = _tool_loop_model([
+        AIMessage(content="", tool_calls=[
+            {"name": "evidence_search_news", "args": {"top_k": 1}, "id": "b1"},
+            {"name": "evidence_search_news", "args": {"top_k": 2}, "id": "b2"},
+        ]),
+        AIMessage(content="已根据有限证据回答。"),
+    ])
+    graph = graph_module.build_agent_graph(model, resources, {}, checkpointer=InMemorySaver())
+    graph.invoke(_day7_state("查新闻"), {"configurable": {"thread_id": "day7-budget"}})
+    assert len(seen) == 1

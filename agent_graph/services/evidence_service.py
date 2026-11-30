@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from core.user_scope import owned_path
+from rag.decision_time import normalize_cutoff, normalize_query, published_before
 
 from pathlib import Path
 from typing import Any
@@ -46,18 +47,18 @@ class NewsRepository:
         repo = DbNewsRepository(self.db_path)
         mappings = repo.list_news_stock_mappings(stock_code=stock_code)
         events: list[dict[str, Any]] = []
-        cutoff = str(as_of_date or "").strip()
+        cutoff = normalize_cutoff(as_of_date)
         for mapping in mappings:
             news_id = str(mapping.get("news_id") or "")
             event = repo.get_news_event(news_id) if news_id else None
             if not event:
                 continue
-            event_time = str(first_present(event, ["publish_time", "trade_date"], ""))
-            if cutoff and event_time and event_time[:10] > cutoff[:10]:
+            event_time = event.get("publish_time")
+            if not published_before(event_time, cutoff):
                 continue
             events.append({**event, "mapping": mapping})
         events = sorted(events, key=lambda item: str(item.get("publish_time") or ""), reverse=True)[: max(0, int(limit))]
-        return events, mappings[: max(0, int(limit))]
+        return events, [dict(event["mapping"]) for event in events]
 
 
 class RagRepository:
@@ -69,7 +70,7 @@ class RagRepository:
     """
 
     _cache_lock = threading.RLock()
-    _cache: "OrderedDict[tuple[Any, ...], list[dict[str, Any]]]" = OrderedDict()
+    _cache: "OrderedDict[tuple[Any, ...], tuple[list[dict[str, Any]], dict[str, Any]]]" = OrderedDict()
     _cache_max_size = 128
 
     def __init__(self) -> None:
@@ -86,7 +87,7 @@ class RagRepository:
         )
 
     @classmethod
-    def _cache_get(cls, key: tuple[Any, ...]) -> list[dict[str, Any]] | None:
+    def _cache_get(cls, key: tuple[Any, ...]) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
         with cls._cache_lock:
             value = cls._cache.get(key)
             if value is None:
@@ -95,9 +96,9 @@ class RagRepository:
             return deepcopy(value)
 
     @classmethod
-    def _cache_put(cls, key: tuple[Any, ...], value: list[dict[str, Any]]) -> None:
+    def _cache_put(cls, key: tuple[Any, ...], value: list[dict[str, Any]], diagnostics: dict[str, Any]) -> None:
         with cls._cache_lock:
-            cls._cache[key] = deepcopy(value)
+            cls._cache[key] = (deepcopy(value), deepcopy(diagnostics))
             cls._cache.move_to_end(key)
             while len(cls._cache) > cls._cache_max_size:
                 cls._cache.popitem(last=False)
@@ -109,21 +110,28 @@ class RagRepository:
         query: str,
         top_k: int = 5,
         output_dir: str | Path = "outputs",
+        as_of_time: str | None = None,
     ) -> list[dict[str, Any]]:
+        original_query = str(query or "")
+        query = normalize_query(original_query, stock_code)
+        cutoff = normalize_cutoff(as_of_time)
         index_dir = owned_path(output_dir) / "rag_indexes"
         signature = self._index_signature(index_dir)
         final_rerank_limit = 5
-        cache_key = (*signature, str(stock_code), str(query), final_rerank_limit)
+        cache_key = (*signature, str(stock_code), str(query), cutoff, final_rerank_limit)
         cached = self._cache_get(cache_key)
         if cached is not None:
+            cached_records, cached_diagnostics = cached
             self.last_diagnostics = {
+                **cached_diagnostics,
+                "original_query": original_query,
                 "cache_hit": True,
                 "index_load_ms": 0.0,
                 "search_ms": 0.0,
                 "total_ms": 0.0,
-                "record_count": len(cached),
+                "record_count": len(cached_records),
             }
-            return cached
+            return cached_records
 
         total_started = time.perf_counter()
         try:
@@ -136,7 +144,7 @@ class RagRepository:
             results = retriever.search(
                 query or stock_code,
                 final_top_k=final_rerank_limit,
-                metadata_filter={"stock_code": stock_code} if stock_code else None,
+                metadata_filter={"decision_time": cutoff, **({"stock_code": stock_code} if stock_code else {})},
             )
             search_ms = (time.perf_counter() - search_started) * 1000.0
             records: list[dict[str, Any]] = []
@@ -166,6 +174,8 @@ class RagRepository:
             total_ms = (time.perf_counter() - total_started) * 1000.0
             self.last_diagnostics = {
                 "cache_hit": False,
+                "original_query": original_query, "normalized_query": query, "decision_time": cutoff,
+                "coverage_status": "evidence_found" if records else "no_evidence",
                 "index_load_ms": round(index_load_ms, 3),
                 "search_ms": round(search_ms, 3),
                 "total_ms": round(total_ms, 3),
@@ -175,7 +185,7 @@ class RagRepository:
                 "retrieval_policy": dict(getattr(retriever, "last_diagnostics", {}) or {}),
                 "final_rerank_limit": final_rerank_limit,
             }
-            self._cache_put(cache_key, records)
+            self._cache_put(cache_key, records, self.last_diagnostics)
             return records
         except Exception as exc:
             self.last_diagnostics = {
@@ -426,6 +436,7 @@ class EvidenceService:
         stock_code: str = "",
         top_k: int = 5,
         output_dir: str | Path = "outputs",
+        as_of_time: str | None = None,
     ) -> dict[str, Any]:
         code = normalize_stock_code(stock_code) if stock_code else ""
         query_text = str(query or "").strip()
@@ -446,6 +457,7 @@ class EvidenceService:
                 query=query_text,
                 top_k=top_k,
                 output_dir=output_dir,
+                **({"as_of_time": as_of_time} if as_of_time else {}),
             )
             sources = self.format_sources(chunks, source_type="rag_chunk")
             return self._result(

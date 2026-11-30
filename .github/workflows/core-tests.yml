@@ -39,9 +39,27 @@ jobs:
       - name: 编译检查
         run: python -m compileall -q agent_graph application server core database rag portfolio pipelines strategies scheduler tools
 
+      - name: Day7 Agent 评估器单测
+        run: python -m pytest -q tests/unit/test_agent_eval_baseline.py
+
+      - name: Day7 Agent 离线回归评估
+        run: python scripts/evaluate/run_agent_baseline.py --output-dir outputs/agent_eval/ci
+
+      - name: 保存离线评估报告
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-offline-regression-${{ github.sha }}
+          path: outputs/agent_eval/ci/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: 引擎与写路径单测（离线）
         run: >-
           python -m pytest -q
+          tests/unit/test_day7_harness.py
+          tests/unit/test_day7_reliability.py
+          tests/unit/test_task_service_routing.py
           tests/unit/test_agent_graph_engine.py
           tests/unit/test_agent_graph_writes.py
           tests/unit/test_account_scoped_credentials.py
@@ -89,3 +107,31 @@ jobs:
 
       - name: 验证独立前端镜像构建
         run: docker build --progress=plain --tag stock-frontend-ci:${{ github.sha }} .
+
+
+  compose-microservices:
+    name: 微服务 Compose 配置
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      STOCK_POSTGRES_PASSWORD: ci-fixture-only
+      NEO4J_PASSWORD: ci-fixture-only
+      LLM_BASE_URL: https://example.invalid/v1
+      LLM_API_KEY: ci-fixture-only
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose -f docker-compose.prod.yml -f docker-compose.microservices.yml config --quiet
+      - run: |
+          docker compose -f docker-compose.prod.yml -f docker-compose.microservices.yml config --format json > /tmp/stock-compose.json
+          python - <<'PY'
+          import json
+          services = json.load(open('/tmp/stock-compose.json'))['services']
+          assert set(services) == {'api', 'frontend', 'postgres', 'neo4j', 'agent-worker', 'research-worker', 'market-worker'}
+          assert [name for name, value in services.items() if value.get('ports')] == ['frontend']
+          for role in ('agent', 'research', 'market'):
+              worker = services[role + '-worker']
+              assert worker['environment']['STOCK_TASK_EXECUTION_MODE'] == 'distributed'
+              assert worker['environment']['STOCK_APP_RUNTIME_SCHEDULER_ENABLED'] == '0'
+              assert worker['image'] == services['api']['image']
+          assert services['api']['environment']['STOCK_TASK_EXECUTION_MODE'] == 'distributed'
+          PY

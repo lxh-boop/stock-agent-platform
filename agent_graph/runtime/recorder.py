@@ -75,7 +75,7 @@ SENSITIVE_KEYS = {
     "llm_api_key",
     "tushare_token",
     "password",
-    "secret",
+    "secret", "authorization", "cookie", "access_token", "refresh_token", "client_secret", "private_key",
 }
 
 
@@ -115,7 +115,7 @@ def summarize_result(result: dict[str, Any] | None) -> dict[str, Any]:
     data = dict(result or {})
     payload = data.get("data") if isinstance(data.get("data"), dict) else data
     summary: dict[str, Any] = {
-        "success": bool(data.get("success")),
+        "success": data.get("success"),
         "message": str(data.get("message") or "")[:300],
         "warnings": sanitize_payload(data.get("warnings") or []),
         "errors": sanitize_payload(data.get("errors") or []),
@@ -516,9 +516,12 @@ class AgentRuntimeRecorder:
         finished_at: str = "",
         retry_count: int = 0,
         reliability: dict[str, Any] | None = None,
+        duration_seconds: float | None = None,
+        call_id: str | None = None,
+        persist_artifact: bool = True,
     ) -> str:
-        tool_call_id = f"call_{uuid4().hex[:12]}"
-        success = bool((result or {}).get("success"))
+        tool_call_id = call_id or f"call_{uuid4().hex[:12]}"
+        success = (result or {}).get("success")
         errors = list((result or {}).get("errors") or [])
         sources = source_records_from_result(
             run_id=self.run_id,
@@ -529,7 +532,12 @@ class AgentRuntimeRecorder:
             result=result,
         )
         artifact_ref: dict[str, Any] = {}
+        data = (result or {}).get("data") or {}
+        if isinstance(data, dict) and data.get("artifact_id"):
+            artifact_ref = {"artifact_id": data["artifact_id"]}
         try:
+            if not persist_artifact:
+                raise StopIteration
             from agent_graph.runtime.artifacts import save_tool_result_artifact
 
             artifact_ref = save_tool_result_artifact(
@@ -543,8 +551,10 @@ class AgentRuntimeRecorder:
                 result=result,
                 sources=sources,
             )
+        except StopIteration:
+            pass
         except Exception as exc:
-            artifact_ref = {"artifact_error": f"{type(exc).__name__}: {exc}"}
+            artifact_ref = {"artifact_error": type(exc).__name__}
         reliability = sanitize_payload(dict(reliability or {}), max_chars=1200)
         mcp_metadata: dict[str, Any] = {}
         result_metadata = (
@@ -572,14 +582,14 @@ class AgentRuntimeRecorder:
                 "step_id": step_id,
                 "user_id": self.user_id,
                 "tool_name": tool_name,
-                "status": "success" if success else "failed",
+                "status": "success" if success is True else "failed" if success is False else "unknown",
                 "input_summary": sanitize_payload(arguments or {}),
                 "output_summary": summarize_result(result),
                 "error_type": ",".join(str(item) for item in errors[:3]),
                 "error_message": str((result or {}).get("message") or "")[:500] if errors else "",
                 "started_at": started_at or now_text(),
                 "finished_at": finished_at or now_text(),
-                "duration_seconds": 0.0,
+                "duration_seconds": max(0.0, float(duration_seconds or 0.0)),
                 "retry_count": int(retry_count or reliability.get("retry_count") or 0),
                 "metadata": {
                     "permission": permission,

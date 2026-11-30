@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -26,6 +28,7 @@ SENSITIVE_KEYS = {
     "secret",
     "tushare_token",
     "llm_api_key",
+    "access_token", "refresh_token", "client_secret", "private_key", "set-cookie",
 }
 
 
@@ -80,6 +83,8 @@ def _redact(value: Any) -> Any:
         return out
     if isinstance(value, list):
         return [_redact(item) for item in value]
+    if isinstance(value, str):
+        return re.sub(r"(?i)(?:api[_ -]?key|password|authorization|secret|token|密码)\s*[:=：]\s*[^\s,;，；]+|sk-[A-Za-z0-9_-]{10,}", "[REDACTED]", value)
     return value
 
 
@@ -300,49 +305,65 @@ class ArtifactStore:
         self.output_dir = output_dir
 
     def save(self, artifact: Artifact) -> dict[str, Any]:
-        root = _artifact_root(self.output_dir)
-        user_dir = root / artifact.user_id
+        root = _artifact_root(self.output_dir).resolve()
+        user_dir = (root / artifact.user_id).resolve()
+        if user_dir.parent != root:
+            raise ValueError("invalid_artifact_owner_path")
         user_dir.mkdir(parents=True, exist_ok=True)
         path = user_dir / f"{artifact.artifact_id}.json"
         payload = artifact.to_dict()
-        path.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2), encoding="utf-8")
-        db_run_id: str | None = artifact.run_id or None
-        if db_run_id and not self.repo.store.get("agent_runs", {"run_id": db_run_id}):
-            db_run_id = None
-        self.repo.upsert_artifact(
-            {
-                "artifact_id": artifact.artifact_id,
-                "user_id": artifact.user_id,
-                "run_id": db_run_id,
-                "artifact_type": artifact.artifact_type,
-                "path": str(path),
-                "content_hash": artifact.content_hash,
-                "size_bytes": path.stat().st_size,
-                "retention_policy": "standard",
-                "created_at": artifact.created_at,
-                "expires_at": artifact.expires_at,
-                "metadata": {
-                    "schema_version": artifact.schema_version,
-                    "project_id": artifact.project_id,
-                    "conversation_id": artifact.conversation_id,
-                    "task_id": artifact.task_id,
-                    "trade_date": artifact.trade_date,
-                    "producer_type": artifact.producer_type,
-                    "producer_id": artifact.producer_id,
-                    "content_summary": artifact.content_summary,
-                    "sources": artifact.sources,
-                    "sensitivity": artifact.sensitivity,
-                    "visibility_scope": artifact.visibility_scope,
-                    "contract": artifact.contract,
-                    "version": artifact.version,
-                    "schema_id": artifact.schema_id,
-                    "provenance": artifact.provenance,
-                    "contracts": artifact.contracts,
-                    "status": artifact.status,
-                    "produced_outputs": artifact.content.get("produced_outputs") or [],
-                },
-            }
-        )
+        temp = path.with_suffix(".tmp")
+        try:
+            with temp.open("x", encoding="utf-8") as handle:
+                try:
+                    os.chmod(temp, 0o600)
+                except OSError:
+                    pass
+                json.dump(payload, handle, ensure_ascii=False, sort_keys=True, indent=2, default=str)
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+        try:
+            db_run_id: str | None = artifact.run_id or None
+            if db_run_id and not self.repo.store.get("agent_runs", {"run_id": db_run_id}):
+                db_run_id = None
+            self.repo.upsert_artifact(
+                {
+                    "artifact_id": artifact.artifact_id,
+                    "user_id": artifact.user_id,
+                    "run_id": db_run_id,
+                    "artifact_type": artifact.artifact_type,
+                    "path": str(path),
+                    "content_hash": artifact.content_hash,
+                    "size_bytes": path.stat().st_size,
+                    "retention_policy": "standard",
+                    "created_at": artifact.created_at,
+                    "expires_at": artifact.expires_at,
+                    "metadata": {
+                        "schema_version": artifact.schema_version,
+                        "project_id": artifact.project_id,
+                        "conversation_id": artifact.conversation_id,
+                        "task_id": artifact.task_id,
+                        "trade_date": artifact.trade_date,
+                        "producer_type": artifact.producer_type,
+                        "producer_id": artifact.producer_id,
+                        "content_summary": artifact.content_summary,
+                        "sources": artifact.sources,
+                        "sensitivity": artifact.sensitivity,
+                        "visibility_scope": artifact.visibility_scope,
+                        "contract": artifact.contract,
+                        "version": artifact.version,
+                        "schema_id": artifact.schema_id,
+                        "provenance": artifact.provenance,
+                        "contracts": artifact.contracts,
+                        "status": artifact.status,
+                        "produced_outputs": artifact.content.get("produced_outputs") or [],
+                    },
+                }
+            )
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
         # Physical payload retention is separate from the short reuse TTL.
         # GC is best-effort and throttled; an artifact save must never fail because cleanup failed.
         try:
@@ -387,6 +408,37 @@ class ArtifactStore:
         if not path.exists():
             return None
         return json.loads(path.read_text(encoding="utf-8"))
+
+    def read_scoped(self, artifact_id: str, *, user_id: str, conversation_id: str = "", run_id: str = "") -> dict[str, Any] | None:
+        """Strict model-facing access, separate from legacy reuse semantics."""
+        if not user_id or not re.fullmatch(r"artifact_[0-9a-f]{12}", str(artifact_id)):
+            return None
+        row = self.repo._decode_runtime_record("artifacts", self.repo.store.get("artifacts", {"artifact_id": artifact_id}))
+        if not row or str(row.get("user_id")) != user_id:
+            return None
+        metadata = row.get("metadata_json") or row.get("metadata") or {}
+        if not isinstance(metadata, dict):
+            return None
+        same_run = bool(run_id and str(row.get("run_id")) == run_id)
+        same_session = bool(conversation_id and str(metadata.get("conversation_id")) == conversation_id)
+        if not (same_run or same_session):
+            return None
+        try:
+            if datetime.strptime(str(row.get("expires_at"))[:19], "%Y-%m-%d %H:%M:%S") <= datetime.now():
+                return None
+            root = (_artifact_root(self.output_dir) / user_id).resolve()
+            path = Path(str(row.get("path") or "")).resolve()
+            if root.parent != _artifact_root(self.output_dir).resolve() or path != root / (artifact_id + ".json") or path.stat().st_size > 32 * 1024 * 1024:
+                return None
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if (payload.get("artifact_id") != artifact_id or payload.get("user_id") != user_id
+                or payload.get("schema_version") != ARTIFACT_SCHEMA_VERSION
+                or payload.get("status") != "active"
+                or _hash(payload.get("content")) != row.get("content_hash")):
+                return None
+            return payload
+        except (ValueError, OSError, TypeError):
+            return None
 
     def list_readable(
         self,

@@ -18,6 +18,7 @@ from urllib.request import Request, urlopen
 from core.config.service_settings import get_service_settings
 
 from server.task_runtime.store import ACTIVE_STATUSES, TERMINAL_STATUSES, TaskStore, utc_now
+from server.task_runtime.routing import execution_service_for, service_tasks
 
 ALLOWED_TASK_TYPES = {
     "diagnostic.sleep",
@@ -75,13 +76,25 @@ class TaskManager:
         task_type = str(task_type)
         if task_type not in ALLOWED_TASK_TYPES:
             raise KeyError(f"Task type is not allowed: {task_type}")
+        service = execution_service_for(task_type)
+        if service != "api":
+            from core.user_scope import validate_owner
+            owner_id = validate_owner(owner_id)
+            if task_type == "agent.run":
+                descriptor = (kwargs or {}).get("llm_settings_descriptor") or {}
+                if (not isinstance(descriptor, dict) or descriptor.get("mode") != "api"
+                        or not descriptor.get("config_hash")):
+                    raise ValueError("distributed_agent_requires_saved_api_profile")
+                if str((kwargs or {}).get("user_id") or "") != owner_id:
+                    raise PermissionError("task_owner_scope_mismatch")
+                if set(secrets or {}) - {"llm_credential"}:
+                    raise ValueError("unsupported_queued_secret")
+            elif secrets:
+                raise ValueError("unsupported_queued_secret")
+            # Secret values are NOT stored. The Agent service resolves current
+            # account credentials and validates the frozen profile before use.
+            max_retries = 0
         max_concurrent = get_service_settings().max_concurrent_tasks
-        with self._lock:
-            active_count = len(self.store.list(active_only=True, limit=200))
-            if active_count >= max_concurrent:
-                raise RuntimeError(
-                    f"Task concurrency limit reached: {active_count}/{max_concurrent}"
-                )
         task_id = f"task_{uuid.uuid4().hex}"
         self.store.create(
             task_id=task_id,
@@ -92,59 +105,112 @@ class TaskManager:
             metadata=dict(metadata or {}),
             timeout_seconds=max(1, int(timeout_seconds)),
             max_retries=max(0, int(max_retries)),
+            max_active=max_concurrent,
+            execution_service=service,
         )
-        env = os.environ.copy()
-        worker_cwd = Path.cwd()
-        if owner_id:
-            from core.user_scope import worker_environment, workspace
-            env = worker_environment(owner_id, env)
-            worker_cwd = workspace(owner_id)
-            worker_cwd.mkdir(parents=True, exist_ok=True)
-        if secrets:
-            env["STOCK_TASK_SECRET_B64"] = base64.b64encode(
-                json.dumps(secrets, ensure_ascii=False).encode("utf-8")
-            ).decode("ascii")
-        command = [
-            sys.executable,
-            "-m",
-            "server.task_runtime.worker",
-            "--task-id",
-            task_id,
-            "--parent-pid",
-            str(os.getpid()),
-        ]
-        creationflags = 0
-        start_new_session = False
-        if os.name == "nt":
-            creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        else:
-            start_new_session = True
-        # Worker stdout/stderr must survive a crash that happens before the
-        # worker can record an error itself (e.g. import or DB failures).
-        log_dir = worker_cwd / "logs" / "task_workers"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        worker_log = open(
-            log_dir / f"{task_id}.log", "w", encoding="utf-8", buffering=1
-        )
-        process = subprocess.Popen(
-            command,
-            cwd=str(worker_cwd),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=worker_log,
-            stderr=subprocess.STDOUT,
-            creationflags=creationflags,
-            start_new_session=start_new_session,
-        )
-        self.store.update(task_id, worker_pid=int(process.pid))
+        if service != "api":
+            return self.store.get(task_id)
+        return self._spawn(task_id, owner_id, secrets=secrets)
+
+    def launch_claimed(self, task_id: str, service: str, claim_token: str) -> dict[str, Any]:
+        task = self.store.get(task_id)
+        if (task.get("execution_service") != service or task.get("task_type") not in service_tasks(service)
+                or task.get("status") not in {"running", "cancelling"} or not self.store.owns_claim(task_id, claim_token)):
+            raise PermissionError("task_execution_claim_mismatch")
+        if task.get("cancel_requested"):
+            return self.store.update(task_id, _claim_token=claim_token, status="cancelled",
+                finished_at=utc_now(), progress=1, message="任务启动前已取消", worker_pid=None)
+        return self._spawn(task_id, str(task.get("owner_id") or ""), claim_token=claim_token, service=service)
+
+    def active_processes(self) -> dict[str, subprocess.Popen[Any]]:
         with self._lock:
-            self._processes[task_id] = process
-        threading.Thread(
-            target=self._monitor,
-            args=(task_id, process, worker_log),
-            name=f"task-monitor-{task_id[-8:]}",
-            daemon=True,
-        ).start()
+            return dict(self._processes)
+
+    def stop_processes(self) -> None:
+        for process in self.active_processes().values():
+            self._terminate_tree(process)
+
+    def _spawn(self, task_id: str, owner_id: str, *, secrets: dict[str, str] | None = None,
+               claim_token: str = "", service: str = "api") -> dict[str, Any]:
+        worker_log = None
+        try:
+            env = os.environ.copy()
+            for key in ("STOCK_AGENT_TASK_ID", "STOCK_TASK_CLAIM_TOKEN", "STOCK_TASK_EXECUTION_SERVICE", "STOCK_TASK_SECRET_B64"):
+                env.pop(key, None)
+            if claim_token:
+                env["STOCK_TASK_CLAIM_TOKEN"] = claim_token
+                env["STOCK_TASK_EXECUTION_SERVICE"] = service
+            worker_cwd = Path.cwd()
+            if owner_id:
+                from core.user_scope import worker_environment, workspace
+                env = worker_environment(owner_id, env)
+                worker_cwd = workspace(owner_id)
+                worker_cwd.mkdir(parents=True, exist_ok=True)
+            if secrets:
+                env["STOCK_TASK_SECRET_B64"] = base64.b64encode(
+                    json.dumps(secrets, ensure_ascii=False).encode("utf-8")
+                ).decode("ascii")
+            command = [
+                sys.executable,
+                "-m",
+                "server.task_runtime.worker",
+                "--task-id",
+                task_id,
+                "--parent-pid",
+                str(os.getpid()),
+            ]
+            creationflags = 0
+            start_new_session = False
+            if os.name == "nt":
+                creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            else:
+                start_new_session = True
+            # Worker stdout/stderr must survive a crash that happens before the
+            # worker can record an error itself (e.g. import or DB failures).
+            log_dir = worker_cwd / "logs" / "task_workers"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            worker_log = open(
+                log_dir / f"{task_id}.log", "w", encoding="utf-8", buffering=1
+            )
+            process = subprocess.Popen(
+                command,
+                cwd=str(worker_cwd),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=worker_log,
+                stderr=subprocess.STDOUT,
+                creationflags=creationflags,
+                start_new_session=start_new_session,
+            )
+        except Exception as exc:
+            if worker_log is not None:
+                worker_log.close()
+            # A failed spawn cannot consume a concurrency slot forever.
+            self.store.update(task_id, _claim_token=claim_token, status="failed", finished_at=utc_now(), progress=1,
+                              message="Worker 启动失败", error={"code": type(exc).__name__}, worker_pid=None)
+            self.store.add_event(task_id, "worker_start_failed", {"code": type(exc).__name__}, _claim_token=claim_token)
+            return self.store.get(task_id)
+        try:
+            self.store.update(task_id, _claim_token=claim_token, worker_pid=int(process.pid))
+            with self._lock:
+                self._processes[task_id] = process
+            threading.Thread(
+                target=self._monitor,
+                args=(task_id, process, worker_log, claim_token),
+                name=f"task-monitor-{task_id[-8:]}",
+                daemon=True,
+            ).start()
+        except Exception:
+            # The worker may already have performed an operation; do not replay.
+            self._terminate_tree(process)
+            with self._lock:
+                self._processes.pop(task_id, None)
+            worker_log.close()
+            current = self.store.get(task_id)
+            if current["status"] not in TERMINAL_STATUSES:
+                self.store.update(task_id, _claim_token=claim_token, status="interrupted", finished_at=utc_now(),
+                                  message="Worker 管理状态异常，请核实结果后重新提交",
+                                  error={"code": "worker_monitor_start_failed"}, worker_pid=None)
         return self.store.get(task_id)
 
     def _terminate_tree(self, process: subprocess.Popen[Any]) -> None:
@@ -277,24 +343,27 @@ class TaskManager:
                 },
             )
 
-    def _monitor(self, task_id: str, process: subprocess.Popen[Any], worker_log: Any) -> None:
+    def _monitor(self, task_id: str, process: subprocess.Popen[Any], worker_log: Any, claim_token: str = "") -> None:
         started = time.monotonic()
         try:
             while process.poll() is None:
                 task = self.store.get(task_id)
+                if claim_token and not self.store.owns_claim(task_id, claim_token):
+                    self._terminate_tree(process)
+                    return
                 if task.get("cancel_requested"):
                     self._terminate_tree(process)
                     current = self.store.get(task_id)
                     if current["status"] not in TERMINAL_STATUSES:
-                        self.store.update(task_id, status="cancelled", finished_at=utc_now(), progress=1, message="任务已取消", worker_pid=None)
-                        self.store.add_event(task_id, "cancelled", {"message": "任务进程已终止"})
+                        self.store.update(task_id, _claim_token=claim_token, status="cancelled", finished_at=utc_now(), progress=1, message="任务已取消", worker_pid=None)
+                        self.store.add_event(task_id, "cancelled", {"message": "任务进程已终止"}, _claim_token=claim_token)
                     return
                 if time.monotonic() - started > int(task.get("timeout_seconds") or 99600):
                     self._terminate_tree(process)
                     current = self.store.get(task_id)
                     if current["status"] not in TERMINAL_STATUSES:
-                        self.store.update(task_id, status="timed_out", finished_at=utc_now(), progress=1, message="任务执行超时", worker_pid=None)
-                        self.store.add_event(task_id, "timed_out", {"message": "任务超过服务端超时限制，进程已终止"})
+                        self.store.update(task_id, _claim_token=claim_token, status="timed_out", finished_at=utc_now(), progress=1, message="任务执行超时", worker_pid=None)
+                        self.store.add_event(task_id, "timed_out", {"message": "任务超过服务端超时限制，进程已终止"}, _claim_token=claim_token)
                     return
                 time.sleep(0.5)
             current = self.store.get(task_id)
@@ -304,12 +373,13 @@ class TaskManager:
                     "code": "WORKER_EXIT",
                     "message": f"Worker exited with code {code}",
                 }
-                if code:
+                if code and not claim_token:
                     tail = self._worker_log_tail(task_id)
                     if tail:
                         error_payload["worker_log_tail"] = tail
                 self.store.update(
                     task_id,
+                    _claim_token=claim_token,
                     status="failed" if code else "interrupted",
                     finished_at=utc_now(),
                     progress=1,
@@ -317,7 +387,17 @@ class TaskManager:
                     error=error_payload,
                     worker_pid=None,
                 )
-                self.store.add_event(task_id, "worker_exit", {"returncode": code})
+                self.store.add_event(task_id, "worker_exit", {"returncode": code}, _claim_token=claim_token)
+        except Exception:
+            # A disconnected monitor must not leave an unmanaged child running.
+            self._terminate_tree(process)
+            try:
+                current = self.store.get(task_id)
+                if current.get("status") not in TERMINAL_STATUSES:
+                    self.store.update(task_id, _claim_token=claim_token, status="interrupted",
+                        finished_at=utc_now(), worker_pid=None, message="执行监控异常，未自动重放")
+            except Exception:
+                pass
         finally:
             with self._lock:
                 self._processes.pop(task_id, None)
@@ -340,6 +420,10 @@ class TaskManager:
 
     def cancel(self, task_id: str) -> dict[str, Any]:
         task = self.store.request_cancel(task_id)
+        if task.get("execution_service", "api") != "api":
+            # Only the owning executor can signal its child. Queued commands
+            # cancel atomically; running work remains cancelling until stopped.
+            return task
         descriptor = self._llm_descriptor(task)
         with self._lock:
             process = self._processes.get(str(task_id))

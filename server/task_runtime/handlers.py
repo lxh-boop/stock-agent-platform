@@ -83,6 +83,26 @@ def _llm_settings_from_descriptor(descriptor: dict[str, Any] | None, secrets: di
     return settings
 
 
+def resolve_queued_agent_settings(descriptor: dict[str, Any] | None, owner: str):
+    """Use only the authenticated account's current key for the frozen profile.
+
+    A changed endpoint or model profile fails closed instead of sending a new
+    credential to the old endpoint. No secret is serialized into task_runs.
+    """
+    from application.user_credentials_service import get_user_llm_settings
+    from core.user_scope import current_owner
+
+    if not owner or owner != current_owner() or not isinstance(descriptor, dict):
+        raise PermissionError("queued_agent_owner_or_profile_required")
+    settings = get_user_llm_settings(owner)
+    fields = ("config_hash", "profile_id", "mode", "provider", "base_url", "model")
+    if settings.mode != "api" or not settings.is_configured or any(
+            not descriptor.get(field) or str(descriptor[field]) != str(getattr(settings, field))
+            for field in fields):
+        raise ValueError("queued_agent_profile_changed_resubmit")
+    return settings
+
+
 def execute_task(
     task_type: str,
     request: dict[str, Any],
@@ -118,7 +138,10 @@ def execute_task(
 
         db_path = kwargs.pop("_service_db_path", None)
         descriptor = kwargs.pop("llm_settings_descriptor", None)
-        kwargs["llm_settings"] = _llm_settings_from_descriptor(descriptor, secrets)
+        if os.getenv("STOCK_TASK_EXECUTION_SERVICE") == "agent":
+            kwargs["llm_settings"] = resolve_queued_agent_settings(descriptor, str(kwargs.get("user_id") or ""))
+        else:
+            kwargs["llm_settings"] = _llm_settings_from_descriptor(descriptor, secrets)
         emit("stage", {"progress": 0.08, "message": "Agent 正在读取上下文并规划任务"})
         result = AgentApplicationService(db_path).run(*args, **kwargs)
         emit("stage", {"progress": 0.95, "message": "Agent 已完成工具执行，正在整理结果"})
