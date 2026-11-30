@@ -349,3 +349,68 @@ def test_streamed_history_checkpoints_resume_and_only_returns_target_day(tmp_pat
     with pytest.raises(RuntimeError, match='incomplete_batch'):
         sync_factor_history_streamed(**args)
     assert args['raw_path'].read_bytes() == previous
+
+
+@pytest.mark.parametrize('layout', ['sorted', 'date_order', 'empty'])
+def test_stream_merge_matches_full_merge_with_revisions_and_universe_changes(tmp_path, layout):
+    from factor_history_stream import sync_factor_history_streamed, iter_stock_history
+    raw = raw_frame(n=25, codes=('000001', '000002', '000003'))
+    days = sorted(raw.date.dt.strftime('%Y%m%d').unique())
+    pool = {'000001': 'renamed', '000003': 'third'}  # Drop 000002, add 000003.
+    old = raw.loc[(raw.code != '000003') & (raw.date < raw.date.max())].copy()
+    cache = tmp_path / 'raw.csv'
+    if layout == 'date_order':
+        old = old.sort_values(['date', 'code'])
+    if layout == 'empty':
+        old = old.iloc[:0]
+    old.to_csv(cache, index=False)
+    revised = raw.copy()
+    revised.loc[(revised.code == '000001') & (revised.date == raw.date.iloc[-3]), 'close'] += .75
+
+    class Pro:
+        def trade_cal(self, **kwargs):
+            return pd.DataFrame({'cal_date': days, 'is_open': '1'})
+
+    def normalize(frame, stock_pool):
+        frame = frame.loc[frame.code.isin(stock_pool)].copy()
+        frame['date'] = pd.to_datetime(frame['date'])
+        frame['name'] = frame.code.map(stock_pool)
+        return frame.sort_values(['code', 'date']).reset_index(drop=True)
+
+    def merge(previous, incoming, stock_pool):
+        combined = pd.concat([previous, incoming], ignore_index=True)
+        combined['date'] = pd.to_datetime(combined['date'])
+        return normalize(combined.drop_duplicates(['code', 'date'], keep='last'), stock_pool)
+
+    def fetcher(**kwargs):
+        result = revised.loc[revised.date.dt.strftime('%Y%m%d').isin(kwargs['trade_dates'])].copy()
+        result.attrs['completed_trade_dates'] = kwargs['trade_dates']
+        return result
+
+    args = dict(pro=Pro(), token='offline', stock_pool=pool, as_of=raw.date.max(), raw_path=cache,
+                source_paths=[], fetcher=fetcher, normalize=normalize, merge=merge, chunksize=9, batch_size=7)
+    current, stats = sync_factor_history_streamed(**args)
+    actual = pd.concat(list(iter_stock_history(cache, chunksize=9)), ignore_index=True)
+    expected = normalize(revised, pool)
+    actual['date'] = pd.to_datetime(actual['date'])
+    pd.testing.assert_frame_equal(actual[expected.columns], expected, check_dtype=False, rtol=1e-12)
+    assert len(current) == 2
+    assert stats['history_merge_mode'] == ('legacy_partition' if layout == 'date_order' else 'sorted_stream')
+    before = cache.read_bytes()
+    _, repeated = sync_factor_history_streamed(**args)
+    assert repeated['history_merge_mode'] == 'sorted_stream'
+    assert repeated['requested_dates'] == 10
+    assert cache.read_bytes() == before
+
+    # A later stock failing must not publish a half-written cache or advance coverage.
+    coverage = cache.with_suffix('.alpha158-coverage.json').read_bytes()
+    def fail_second(previous, incoming, stock_pool):
+        frame = merge(previous, incoming, stock_pool)
+        if frame.code.iloc[0] == '000003':
+            raise RuntimeError('stock_merge_failed')
+        return frame
+    with pytest.raises(RuntimeError, match='stock_merge_failed'):
+        sync_factor_history_streamed(**{**args, 'merge': fail_second})
+    assert cache.read_bytes() == before
+    assert cache.with_suffix('.alpha158-coverage.json').read_bytes() == coverage
+    assert not list(tmp_path.glob('.stock-history-*'))

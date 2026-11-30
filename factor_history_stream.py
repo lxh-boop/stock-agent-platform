@@ -22,6 +22,8 @@ def iter_stock_history(path: str | Path, *, chunksize: int = 10000):
     with pd.read_csv(path, dtype={'code': str}, float_precision='round_trip',
                      chunksize=chunksize) as reader:
         for chunk in reader:
+            if chunk.empty:
+                continue
             chunk['code'] = chunk['code'].astype(str).str.zfill(6)
             chunk = pd.concat([tail, chunk], ignore_index=True) if not tail.empty else chunk
             if not chunk['code'].is_monotonic_increasing:
@@ -81,15 +83,35 @@ def sync_factor_history_streamed(*, pro, token, stock_pool, as_of, raw_path,
                 path = folder / f'{code}.csv'
                 group.to_csv(path, mode='a', index=False, header=not path.exists())
 
+        selected_source = None
+        source_sorted = True
         for source in dict.fromkeys([cache, *map(Path, source_paths)]):
             if not source.is_file() or not source.stat().st_size:
                 continue
+            previous_code = ''
+            source_sorted = True
             with pd.read_csv(source, dtype={'code': str}, float_precision='round_trip',
                              chunksize=chunksize) as reader:
                 for chunk in reader:
-                    append(chunk)
+                    if chunk.empty:
+                        continue
+                    chunk_codes = chunk['code'].astype(str).str.zfill(6)
+                    if not chunk_codes.is_monotonic_increasing or chunk_codes.iloc[0] < previous_code:
+                        source_sorted = False
+                    previous_code = chunk_codes.iloc[-1]
+                    frame = normalize(chunk, stock_pool)
+                    seen.update(frame['code'])
+                    covered_dates.update(pd.to_datetime(frame['date']).dt.strftime('%Y%m%d'))
             if seen:
+                selected_source = source
                 break
+        # Sorted caches can be merged directly with the bounded download batch.
+        # Legacy unsorted input is partitioned once; every published cache is sorted.
+        if selected_source is not None and not source_sorted:
+            with pd.read_csv(selected_source, dtype={'code': str}, float_precision='round_trip',
+                             chunksize=chunksize) as reader:
+                for chunk in reader:
+                    append(chunk)
 
         covered = set(saved.get('completed_dates') or []) if seen and saved.get('stock_codes') == codes else (
             covered_dates if seen and not saved and set(codes).issubset(seen) else set())
@@ -98,35 +120,61 @@ def sync_factor_history_streamed(*, pro, token, stock_pool, as_of, raw_path,
         needed = sorted((set(days) - covered) | set(days[-10:]))
         fetched = 0
 
-        def publish():
+        def publish(fresh=None, *, compact=False):
+            nonlocal selected_source
             latest.clear()
             target_present = False
 
             def write(destination):
                 nonlocal target_present
-                header = True
-                for code in codes:
-                    path = folder / f'{code}.csv'
-                    if not path.exists():
-                        continue
-                    frame = pd.read_csv(path, dtype={'code': str}, float_precision='round_trip')
-                    frame = merge(pd.DataFrame(), frame, stock_pool)
-                    dates = pd.to_datetime(frame['date'])
-                    frame = frame.loc[dates.between(pd.Timestamp(start), pd.Timestamp(end))].copy()
-                    if frame.empty:
-                        continue
-                    frame.to_csv(destination, mode='a', index=False, header=header, encoding='utf-8')
-                    header = False
-                    # Compact this stock partition before the next downloaded batch.
-                    frame.reindex(columns=RAW_CACHE_COLUMNS).to_csv(path, index=False)
-                    current = frame.loc[pd.to_datetime(frame['date']).eq(pd.Timestamp(end))]
-                    if not current.empty:
-                        target_present = True
-                        latest.append(current.copy())
-                if header:
-                    pd.DataFrame(columns=RAW_CACHE_COLUMNS).to_csv(destination, index=False)
+                increments = {} if fresh is None or fresh.empty else {
+                    str(code): group for code, group in fresh.groupby('code', sort=False)}
+                histories = iter_stock_history(selected_source, chunksize=chunksize) if (
+                    source_sorted and selected_source is not None) else iter(())
+                try:
+                    old = next(histories, None)
+                    with destination.open('w', encoding='utf-8', newline='') as output:
+                        header = True
+                        for code in codes:
+                            path = folder / f'{code}.csv'
+                            if source_sorted:
+                                while old is not None and str(old['code'].iloc[0]) < code:
+                                    old = next(histories, None)
+                                previous = pd.DataFrame()
+                                if old is not None and str(old['code'].iloc[0]) == code:
+                                    previous = old
+                                    old = next(histories, None)
+                                incoming = increments.get(code, pd.DataFrame())
+                                if previous.empty and incoming.empty:
+                                    continue
+                                frame = merge(previous, incoming, stock_pool)
+                            else:
+                                if not path.exists():
+                                    continue
+                                frame = pd.read_csv(path, dtype={'code': str}, float_precision='round_trip')
+                                frame = merge(pd.DataFrame(), frame, stock_pool)
+                            dates = pd.to_datetime(frame['date'])
+                            frame = frame.loc[dates.between(pd.Timestamp(start), pd.Timestamp(end))].reindex(columns=RAW_CACHE_COLUMNS)
+                            if frame.empty:
+                                continue
+                            frame.to_csv(output, index=False, header=header)
+                            header = False
+                            if not source_sorted and compact:
+                                frame.to_csv(path, index=False)
+                            current = frame.loc[pd.to_datetime(frame['date']).eq(pd.Timestamp(end))]
+                            if not current.empty:
+                                target_present = True
+                                latest.append(current.copy())
+                        if header:
+                            pd.DataFrame(columns=RAW_CACHE_COLUMNS).to_csv(output, index=False)
+                finally:
+                    # Close the reader before atomically replacing its file (Windows too).
+                    if hasattr(histories, 'close'):
+                        histories.close()
 
             _replace_file(cache, write)
+            if source_sorted:
+                selected_source = cache
             return target_present
 
         target_present = False
@@ -139,10 +187,13 @@ def sync_factor_history_streamed(*, pro, token, stock_pool, as_of, raw_path,
             if not set(requested).issubset(completed):
                 raise RuntimeError('alpha158_history_incomplete_batch_no_factor_prune')
             fetched += len(fresh)
-            if not fresh.empty:
+            if not source_sorted and not fresh.empty:
                 append(fresh)
+            target_present = publish(
+                normalize(fresh, stock_pool) if source_sorted and not fresh.empty else None,
+                compact=offset + max(1, batch_size) < len(needed),
+            )
             del fresh
-            target_present = publish()
             covered.update(completed)
             payload = {'stock_codes': codes, 'completed_dates': sorted(covered & set(days))}
             _replace_file(progress, lambda path: path.write_text(json.dumps(payload), encoding='utf-8'))
@@ -152,4 +203,5 @@ def sync_factor_history_streamed(*, pro, token, stock_pool, as_of, raw_path,
             raise RuntimeError('alpha158_history_target_missing_no_factor_prune')
     current = pd.concat(latest, ignore_index=True) if latest else pd.DataFrame(columns=RAW_CACHE_COLUMNS)
     return current, {'requested_dates': len(needed), 'downloaded_rows': fetched,
-                     'raw_history_start': str(start), 'history_processing': 'one_stock_at_a_time'}
+                     'raw_history_start': str(start), 'history_processing': 'one_stock_at_a_time',
+                     'history_merge_mode': 'sorted_stream' if source_sorted else 'legacy_partition'}
