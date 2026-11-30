@@ -30,24 +30,39 @@ def dependency_hashes(group: pd.DataFrame) -> dict:
 
 
 def refresh_alpha158(raw_data: pd.DataFrame, *, as_of: object, store=None) -> dict:
-    """单次提交：补缺/重算变更窗口 → UPSERT → 清理五年前因子 → 更新水位。"""
+    """Compatibility entry for callers that already hold a complete frame."""
+    from factor_provider import _normalise_raw
+    raw = _normalise_raw(raw_data)
+    return refresh_alpha158_stocks((group for _, group in raw.groupby('code', sort=True)),
+                                   as_of=as_of, store=store)
+
+
+def refresh_alpha158_stocks(stock_frames, *, as_of: object, store=None) -> dict:
+    """Consume one stock at a time; retain incremental hashes and atomic watermark updates."""
     from factor_provider import _normalise_raw
     if len(FEATURE_COLUMNS) != 158:
         raise ValueError('alpha158_contract_requires_158_columns')
     day = as_date(as_of)
-    raw = _normalise_raw(raw_data)
-    raw = raw.loc[raw['date'].dt.date <= day].drop_duplicates(['code', 'date'], keep='last').copy()
-    raw[list(RAW_COLUMNS)] = raw[list(RAW_COLUMNS)].astype('float64')
-    if raw.empty or raw['date'].max().date() != day:
-        raise RuntimeError('alpha158_target_date_missing_no_prune')
-    if not np.isfinite(raw[list(RAW_COLUMNS)].to_numpy()).all():
-        raise ValueError('alpha158_nonfinite_raw_input')
     cutoff = retention_cutoff(day)
     repository = store if store is not None else Alpha158Store()
     input_rows, calculated_rows, reused_rows = 0, 0, 0
+    seen, target_present = set(), False
     with repository.update(day) as writer:
-        for code, group in raw.groupby('code', sort=True):
+        for frame in stock_frames:
+            group = _normalise_raw(frame)
+            group = group.loc[group['date'].dt.date <= day].drop_duplicates(['code', 'date'], keep='last').copy()
+            if group.empty:
+                continue
+            codes = group['code'].unique()
+            if len(codes) != 1 or str(codes[0]) in seen:
+                raise ValueError('alpha158_requires_unique_stock_partitions')
+            code = str(codes[0])
+            seen.add(code)
             group = group.sort_values('date').reset_index(drop=True)
+            group[list(RAW_COLUMNS)] = group[list(RAW_COLUMNS)].astype('float64')
+            if not np.isfinite(group[list(RAW_COLUMNS)].to_numpy()).all():
+                raise ValueError('alpha158_nonfinite_raw_input')
+            target_present = target_present or group['date'].max().date() == day
             fingerprints = dependency_hashes(group)
             stored = writer.fingerprints(str(code))
             group_dates = list(group['date'].dt.date)
@@ -73,6 +88,8 @@ def refresh_alpha158(raw_data: pd.DataFrame, *, as_of: object, store=None) -> di
                 changed = computed.loc[computed['date'].isin(dates)]
                 writer.stage(changed, fingerprints)
                 calculated_rows += len(changed)
+        if not target_present:
+            raise RuntimeError('alpha158_target_date_missing_no_prune')
         stats = writer.finish()
     return {**stats, 'calculated_rows': calculated_rows, 'calculation_input_rows': input_rows, 'reused_rows': reused_rows}
 

@@ -210,6 +210,34 @@ def prepare_latest_feature_data(
     return feature_data, raw_data, new_data_start_date, stock_pool
 
 
+def prepare_incremental_ranking_data(token: str, *, signal_date: str,
+                                     fetch_workers: int | None = None):
+    """Daily path: stream stock histories and return only today's small context."""
+    from core.market_scope import require_personal_market_download
+    from core.user_scope import owned_path
+    from database.alpha158_store import Alpha158Store
+    from factor_history_stream import sync_factor_history_streamed, iter_stock_history
+    from factor_storage import refresh_alpha158_stocks
+
+    require_personal_market_download()
+    stock_pool = get_stock_pool(token=token, enrich_name=True)
+    raw_path = owned_path(LATEST_RAW_DATA_PATH)
+    latest_raw, history_stats = sync_factor_history_streamed(
+        pro=init_tushare_pro(token), token=token, stock_pool=stock_pool,
+        as_of=signal_date, raw_path=raw_path,
+        source_paths=[owned_path(TRAIN_RAW_DATA_PATH), owned_path(RAW_DATA_PATH)],
+        fetcher=fetch_stock_pool_recent_daily_fast, normalize=normalize_raw_data,
+        merge=merge_raw_data, fetch_workers=fetch_workers,
+    )
+    alpha_stats = refresh_alpha158_stocks(iter_stock_history(raw_path), as_of=signal_date)
+    alpha_stats['history_refresh'] = history_stats
+    context = Alpha158Store().read_market_context(signal_date=signal_date, stock_codes=list(stock_pool))
+    if context.empty:
+        raise RuntimeError('alpha158_target_context_missing')
+    context.attrs['alpha158_storage'] = alpha_stats
+    return context, latest_raw, pd.Timestamp(signal_date), stock_pool
+
+
 def _historical_validation(ranking_report: dict) -> dict:
     validation = dict(ranking_report.get("validation") or {})
     primary_split = str(validation.get("primary_split") or "")
@@ -244,6 +272,8 @@ def active_ranker_daily_update(
     fetch_workers: int | None = None,
     trade_date: str | None = None,
 ) -> tuple[pd.DataFrame, dict]:
+    from core.market_scope import require_personal_market_download
+    require_personal_market_download()
     token = get_token(token)
     ensure_dirs()
     print("=" * 80)
@@ -255,12 +285,8 @@ def active_ranker_daily_update(
     if signal_date != str(market_window["expected_signal_date"]):
         raise ValueError(f"目标日期已过期或尚未就绪：requested={signal_date}, ready={market_window['expected_signal_date']}")
     prediction_date = str(market_window["prediction_target_date"])
-    feature_data, _raw_data, _, stock_pool = prepare_latest_feature_data(
-        token,
-        include_news_features=False,
-        sync_news_db=False,
-        fetch_workers=fetch_workers,
-        end_date=signal_date,
+    feature_data, _raw_data, _, stock_pool = prepare_incremental_ranking_data(
+        token, signal_date=signal_date, fetch_workers=fetch_workers,
     )
     if _raw_data is not None and not _raw_data.empty and "date" in _raw_data.columns:
         raw_dates = pd.to_datetime(_raw_data["date"], errors="coerce").dt.strftime("%Y-%m-%d")

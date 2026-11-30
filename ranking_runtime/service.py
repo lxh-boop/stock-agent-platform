@@ -58,7 +58,8 @@ def _market_context(feature_data: pd.DataFrame | None, signal_date: str) -> pd.D
     ]
     if feature_data is None or feature_data.empty:
         return pd.DataFrame(columns=desired)
-    frame = feature_data.copy()
+    columns = [column for column in ('date', *desired) if column in feature_data.columns]
+    frame = feature_data.loc[:, columns].copy()
     if "date" in frame:
         dates = pd.to_datetime(frame["date"], errors="coerce")
         frame = frame[dates.eq(pd.Timestamp(signal_date))]
