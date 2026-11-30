@@ -144,7 +144,9 @@ def execute_task(
             kwargs["llm_settings"] = _llm_settings_from_descriptor(descriptor, secrets)
         emit("stage", {"progress": 0.08, "message": "Agent 正在读取上下文并规划任务"})
         result = AgentApplicationService(db_path).run(*args, **kwargs)
-        emit("stage", {"progress": 0.95, "message": "Agent 已完成工具执行，正在整理结果"})
+        from server.task_runtime.outcomes import agent_failure_details
+        failure = agent_failure_details(task_type, result)
+        emit("stage", {"progress": 0.95, "message": failure['message'] if failure else "Agent 已完成工具执行，正在整理结果"})
         return result
 
     if task_type == "agent.resume":
