@@ -17,6 +17,7 @@ export interface TaskRecord {
   request?: Record<string, unknown>
   metadata?: Record<string, unknown>
   result?: unknown
+  node_events?: TaskEvent[]
   error?: unknown
   progress: number
   message: string

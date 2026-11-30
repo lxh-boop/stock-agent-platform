@@ -154,6 +154,15 @@ def main() -> int:
                     store.update(args.task_id, status="cancelled", finished_at=utc_now(), progress=1, message="任务已取消")
                     store.add_event(args.task_id, "cancelled", {"message": "任务已取消"})
                     return 2
+                from server.task_runtime.outcomes import agent_failure_details
+                failure = agent_failure_details(str(task['task_type']), result)
+                if failure:
+                    store.update(args.task_id, status='failed', finished_at=utc_now(), progress=1,
+                                 message=failure['message'], error=failure, result=result, worker_pid=None)
+                    store.add_event(args.task_id, 'failed', {
+                        **failure, 'total_seconds': round(time.monotonic() - task_started_monotonic, 3),
+                    })
+                    return 1
                 store.update(args.task_id, status="succeeded", finished_at=utc_now(), progress=1, message="任务已完成", result=result, worker_pid=None)
                 store.add_event(args.task_id, "succeeded", {
                     "message": "任务已完成",

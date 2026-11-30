@@ -136,10 +136,11 @@ def _now() -> str:
 
 
 class HarnessMiddleware(AgentMiddleware):
-    def __init__(self, context: dict[str, Any], *, dynamic: bool = True):
+    def __init__(self, context: dict[str, Any], *, dynamic: bool = True, telemetry_only: bool = False):
         super().__init__()
         self.context = context
         self.dynamic = dynamic
+        self.telemetry_only = telemetry_only
         self.limit = configured_int("STOCK_AGENT_TOOL_CANDIDATES", 10, 40)
         self.model_limit = configured_int("STOCK_AGENT_MODEL_LIMIT", 20, 80)
         self.tool_limit = configured_int("STOCK_AGENT_TOOL_LIMIT", 30, 100)
@@ -150,7 +151,7 @@ class HarnessMiddleware(AgentMiddleware):
         count = sum(len(m.tool_calls) for m in ai)
         # Reserve the final model call for a no-tools answer. The framework's
         # checkpoint-backed limits below remain the hard guard.
-        closing = count >= self.tool_limit or len(ai) >= self.model_limit - 1
+        closing = not self.telemetry_only and (count >= self.tool_limit or len(ai) >= self.model_limit - 1)
         tools = list(request.tools)
         if closing:
             tools = []
@@ -161,15 +162,28 @@ class HarnessMiddleware(AgentMiddleware):
         elif self.dynamic:
             tools = selected_for_messages(messages, tools, self.limit)
         tracer = self.context.get("_tracer")
+        nodes = getattr(tracer, 'nodes', None)
+        node_id = nodes.start('model', '模型分析') if nodes else ''
         start = perf_counter()
         try:
             response = handler(request.override(tools=tools))
         except Exception as exc:
+            if nodes:
+                from core.llm.failures import quota_failure
+                failure = quota_failure(exc)
+                nodes.emit(node_id, kind='model', label='模型分析', status='failed',
+                           duration_ms=(perf_counter()-start)*1000,
+                           message=failure['message'] if failure else '模型调用失败，请查看本次运行结果。')
             if tracer is not None:
                 tracer.record_model_call(duration_ms=(perf_counter()-start)*1000,
                     usage=None, success=False, offered=len(tools), error_type=type(exc).__name__,
                     model_name=str(getattr(request.model, "model_name", "") or ""))
             raise
+        if nodes:
+            tool_count = sum(len(m.tool_calls) for m in getattr(response, 'result', []) if isinstance(m, AIMessage))
+            nodes.emit(node_id, kind='model', label='模型分析', status='succeeded',
+                       duration_ms=(perf_counter()-start)*1000,
+                       message=f'已提出 {tool_count} 个工具调用' if tool_count else '本次模型调用已完成')
         if tracer is not None:
             usage = next((getattr(m, "usage_metadata", None) for m in getattr(response, "result", [])
                           if isinstance(m, AIMessage)), None)
@@ -184,8 +198,13 @@ class HarnessMiddleware(AgentMiddleware):
         args = dict(call.get("args") or {})
         owner = str(self.context.get("user_id") or "")
         tracer = self.context.get("_tracer")
+        nodes = getattr(tracer, 'nodes', None)
+        node_id = nodes.start('tool', name) if nodes else ''
         started, tick = _now(), perf_counter()
         if "user_id" in args and str(args["user_id"]) != owner:
+            if nodes:
+                nodes.emit(node_id, kind='tool', label=name, status='failed',
+                           duration_ms=(perf_counter()-tick)*1000, message='账号权限校验未通过，工具未执行')
             if tracer is not None:
                 tracer.record_live_tool(name, ident, args, {"success": False, "errors": ["owner_mismatch"]}, started, _now(), perf_counter()-tick)
             return ToolMessage(content=json.dumps({"success": False, "error_type": "owner_mismatch"}),
@@ -193,9 +212,15 @@ class HarnessMiddleware(AgentMiddleware):
         try:
             result = handler(request)
         except GraphBubbleUp:
+            if nodes:
+                nodes.emit(node_id, kind='tool', label=name, status='waiting',
+                           duration_ms=(perf_counter()-tick)*1000, message='执行已暂停，等待确认')
             # An interrupt is not a failed or executed business operation.
             raise
         except Exception as exc:
+            if nodes:
+                nodes.emit(node_id, kind='tool', label=name, status='failed',
+                           duration_ms=(perf_counter()-tick)*1000, message='工具执行失败，请查看本次运行结果')
             if tracer is not None:
                 tracer.record_live_tool(name, ident, args, {"success": False, "errors": [type(exc).__name__]},
                                         started, _now(), perf_counter()-tick)
@@ -208,6 +233,12 @@ class HarnessMiddleware(AgentMiddleware):
                 payload = {**payload, "success": False}
             if "success" not in payload:
                 payload = {"success": None, "message": "business_status_unavailable"}
+            if nodes:
+                outcome = payload['success']
+                nodes.emit(node_id, kind='tool', label=name,
+                           status='failed' if outcome is False else 'succeeded' if outcome is True else 'completed',
+                           duration_ms=(perf_counter()-tick)*1000,
+                           message='工具执行失败' if outcome is False else '工具执行完成' if outcome is True else '工具已返回，业务状态未确认')
             # Only structured summary fields are recorded; never persist raw
             # external document text or personal notes a second time.
             tracer.record_live_tool(name, ident, args, payload, started, _now(), perf_counter()-tick)

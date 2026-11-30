@@ -106,6 +106,7 @@ def _failure_response(
             "errors": [f"{error_type}: {message}"],
             "tool_name": "financial_graph_agent",
             "status": "failed",
+            "error_type": error_type,
             "requires_confirmation": False,
             "plan_id": "",
         },
@@ -246,10 +247,14 @@ def run_langgraph_agent_request(
             tracer=tracer,
         )
     except Exception as exc:  # noqa: BLE001 - mirror executor failure contract
-        tracer.finalize(success=False, answer="", warnings=[], errors=[str(exc)], started_at=run_started)
+        from core.llm.failures import quota_failure
+        failure = quota_failure(exc)
+        message = failure['message'] if failure else f"Agent 运行失败: {exc}"[:300]
+        error_type = failure['code'] if failure else 'agent_run_failure'
+        tracer.finalize(success=False, answer="", warnings=[], errors=[message], started_at=run_started)
         return _failure_response(
             query=raw_query, user_id=user_id, session_id=session_id, language=language,
-            run_id=run_id, message=f"Agent 运行失败: {exc}"[:300], error_type="agent_run_failure",
+            run_id=run_id, message=message, error_type=error_type,
         )
     finally:
         if resources is not None:

@@ -48,6 +48,8 @@ class GraphRunTracer:
         self.steps: set[str] = set()
         self._lock = threading.RLock()
         self.run_id = self.recorder.run_id
+        from agent_graph.runtime.node_events import NodeEvents
+        self.nodes = NodeEvents(user_id=user_id, session_id=session_id, run_id=self.run_id)
         trace_event(
             "agent_graph.run_started",
             {"user_id": user_id, "session_id": session_id},

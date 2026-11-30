@@ -22,7 +22,7 @@ from langchain_core.messages import HumanMessage
 from langgraph.graph import END, START, StateGraph
 
 from agent_graph.prompts import MAIN_AGENT_SYSTEM_PROMPT
-from agent_graph.runtime.harness import build_runtime_middleware, discovery_tool
+from agent_graph.runtime.harness import HarnessMiddleware, build_runtime_middleware, discovery_tool
 from agent_graph.tools.artifact_tools import build_artifact_tool
 from agent_graph.state import AgentState
 from agent_graph.tools.external_mcp import build_research_docs_tools
@@ -97,7 +97,8 @@ def build_agent_graph(
                 interrupt_mode="per_call",
                 description_prefix="写操作需要用户批准后才会执行",
             ),
-            *(build_runtime_middleware(resources.context, persisted=checkpointer is not None) if harness_enabled else []),
+            *(build_runtime_middleware(resources.context, persisted=checkpointer is not None) if harness_enabled
+              else [HarnessMiddleware(resources.context, dynamic=False, telemetry_only=True)]),
         ],
     )
     builder = StateGraph(AgentState)

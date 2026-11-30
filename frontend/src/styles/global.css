@@ -133,6 +133,15 @@ body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSyst
 .agent-composer { flex: 0 0 auto; border-top: 1px solid #e2e8f0; padding-top: 14px; }
 .agent-composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .agent-task-panel { flex: 0 0 auto; display: flex; flex-direction: column; gap: 10px; border-top: 1px solid #e2e8f0; padding-top: 12px; }
+.agent-node-list { list-style: none; margin: 0; padding: 2px 0; max-height: 280px; overflow-y: auto; }
+.agent-node { display: flex; gap: 12px; position: relative; padding: 0 4px 18px; }
+.agent-node:not(:last-child)::before { content: ''; position: absolute; left: 17px; top: 27px; bottom: 0; border-left: 2px solid #e2e8f0; }
+.agent-node-dot { flex: 0 0 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: #edf2f7; color: #475569; font-size: 12px; }
+.agent-node--running .agent-node-dot { background: #dbeafe; color: #1d4ed8; box-shadow: 0 0 0 3px #eff6ff; }
+.agent-node--succeeded .agent-node-dot { background: #dcfce7; color: #166534; }
+.agent-node--failed .agent-node-dot { background: #fee2e2; color: #b91c1c; }
+.agent-node--waiting .agent-node-dot, .agent-node--interrupted .agent-node-dot { background: #fef3c7; color: #92400e; }
+.agent-node-content { min-width: 0; overflow-wrap: anywhere; }
 .agent-json-block { max-height: 420px; overflow: auto; margin: 0; padding: 12px; border-radius: 8px; background: #0f172a; color: #dbeafe; font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media (max-width: 992px) {

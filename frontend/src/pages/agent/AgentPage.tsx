@@ -21,7 +21,7 @@ import { isUnavailableAgentTask, useAgentTaskLookup } from '../../hooks/useAgent
 import { useCurrentUserId } from '../../hooks/useCurrentUserId'
 import { useAgentTaskStore } from '../../stores/agentTaskStore'
 import { useAuthStore } from '../../stores/authStore'
-import { TERMINAL_TASK_STATUSES } from '../../types/task'
+import { TERMINAL_TASK_STATUSES, type TaskRecord, type TaskEvent } from '../../types/task'
 
 function randomId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2)}`
@@ -48,6 +48,7 @@ export function AgentPage() {
   const [selectedRunId, setSelectedRunId] = useState('')
   const autoCreateRef = useRef(false)
   const finalizingRef = useRef('')
+  const [lastExecution, setLastExecution] = useState<{ task: TaskRecord; events: TaskEvent[] } | null>(null)
 
   useEffect(() => {
     setConversationId('')
@@ -55,6 +56,7 @@ export function AgentPage() {
     setMessageLimit(30)
     autoCreateRef.current = false
     setStrategyDraft(null)
+    setLastExecution(null)
   }, [userId])
 
   useEffect(() => {
@@ -242,7 +244,10 @@ export function AgentPage() {
           queryClient.invalidateQueries({ queryKey: ['agent-research', userId, conversationId] }),
         ])
         await acknowledgeTask(task.task_id)
-        if (useAuthStore.getState().user?.user_id === userId && useAgentTaskStore.getState().taskId === task.task_id) clearTask()
+        if (useAuthStore.getState().user?.user_id === userId && useAgentTaskStore.getState().taskId === task.task_id) {
+          setLastExecution({ task, events: useAgentTaskStore.getState().events })
+          clearTask()
+        }
       } catch (error) {
         if (finalizingRef.current === task.task_id) finalizingRef.current = ''
         if (useAuthStore.getState().user?.user_id === userId) message.error(`Agent 结果保存失败，已自动重试：${errorMessage(error)}`)
@@ -309,8 +314,8 @@ export function AgentPage() {
             onSelectRun={setSelectedRunId}
           />
           <AgentTaskProgress
-            task={agentTask?.session_id === conversationId ? agentTask : null}
-            events={events}
+            task={agentTask?.owner_id === userId && agentTask.session_id === conversationId ? agentTask : lastExecution?.task.owner_id === userId && lastExecution.task.session_id === conversationId ? lastExecution.task : null}
+            events={agentTask?.owner_id === userId && agentTask.session_id === conversationId ? events : lastExecution?.events ?? []}
             cancelling={cancel.isPending}
             onCancel={() => agentTask && cancel.mutate(agentTask.task_id)}
           />

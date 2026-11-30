@@ -60,6 +60,8 @@ jobs:
           tests/unit/test_day7_harness.py
           tests/unit/test_day7_reliability.py
           tests/unit/test_task_service_routing.py
+          tests/unit/test_agent_failure_status.py
+          tests/unit/test_agent_node_events.py
           tests/unit/test_agent_graph_engine.py
           tests/unit/test_agent_graph_writes.py
           tests/unit/test_account_scoped_credentials.py
