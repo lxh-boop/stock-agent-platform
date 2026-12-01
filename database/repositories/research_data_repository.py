@@ -12,7 +12,7 @@ from database.connection import get_connection
 
 PRICE_FIELDS = ('open', 'high', 'low', 'close', 'volume', 'amount', 'return_1d', 'volatility_20d', 'turnover_rate')
 STOCK_FIELDS = ('stock_name', 'full_name', 'exchange', 'list_date', 'industry', 'is_st', 'market_cap')
-_TABLES = frozenset(('alpha158_daily', 'alpha158_state', 'market_data_daily', 'stock_basic', 'factor_catalog'))
+_TABLES = frozenset(('alpha158_daily', 'alpha158_state', 'market_data_daily', 'model_prediction', 'stock_basic', 'factor_catalog'))
 
 
 class ResearchDataRepository:
@@ -49,6 +49,39 @@ class ResearchDataRepository:
         self._table(name)
         schema = self.schema if name == 'factor_catalog' else market_schema(self.owner)
         return bool(conn.execute('SELECT to_regclass(%s) AS name', (schema + '.' + name,)).fetchone()['name'])
+
+    def market_signal_dates(self, model_name: str):
+        """Read three committed watermarks in one snapshot, without loading stock rows."""
+        from psycopg import sql
+        with self._read() as conn:
+            market = self._table('market_data_daily')
+            # The legacy date key is text. Both YYYYMMDD and YYYY-MM-DD exist.
+            # Probe the date-first primary key once per format in the newest year.
+            latest = conn.execute(sql.SQL('SELECT trade_date FROM {} ORDER BY trade_date DESC LIMIT 1')
+                                  .format(market)).fetchone()
+            market_day = None
+            if latest:
+                year = latest['trade_date'][:4]
+                candidates = []
+                for low, high in (('-01-01', '-12-31'), ('0101', '1231')):
+                    row = conn.execute(sql.SQL('''SELECT trade_date FROM {} WHERE trade_date BETWEEN %s AND %s
+                        ORDER BY trade_date DESC LIMIT 1''').format(market), (year + low, year + high)).fetchone()
+                    if row:
+                        candidates.append(date.fromisoformat(row['trade_date']))
+                if candidates:
+                    market_day = max(candidates)
+            factor = None
+            if self._exists(conn, 'alpha158_state'):
+                factor = conn.execute(sql.SQL('SELECT latest_signal_date FROM {} WHERE feature_version=%s')
+                                      .format(self._table('alpha158_state')), (feature_version(),)).fetchone()
+            # Match the active dashboard's snapshot selection, not the most recent job or forecast target.
+            predictions = self._table('model_prediction')
+            ranking = conn.execute(sql.SQL('''SELECT trade_date FROM {table}
+                WHERE source_kind='ranking' AND lower(model_name) LIKE %s AND trade_date=(
+                    SELECT trade_date FROM {table} WHERE source_kind='ranking' ORDER BY trade_date DESC LIMIT 1)
+                LIMIT 1''').format(table=predictions), ('%' + model_name.lower() + '%',)).fetchone()
+            return {'raw_data': market_day, 'feature_data': factor['latest_signal_date'] if factor else None,
+                    'ranking': date.fromisoformat(ranking['trade_date']) if ranking else None}
 
     def _alpha_coverage(self, conn):
         from psycopg import sql

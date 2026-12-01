@@ -8,6 +8,30 @@ import { RankingTable } from '../../components/dashboard/RankingTable'
 import { EmptyState } from '../../components/common/EmptyState'
 import { PageHeader } from '../../components/common/PageHeader'
 import { PageLoading } from '../../components/common/PageLoading'
+import type { FreshnessItem } from '../../types/dashboard'
+
+const dateStatus: Record<string, [string, string]> = {
+  ready: ['已更新', 'success'], stale: ['数据滞后', 'warning'],
+  ahead: ['晚于参考日', 'processing'], missing: ['暂无数据', 'default'],
+}
+
+function MarketDates({ items }: { items: FreshnessItem[] }) {
+  const dates = items.filter(item => item.kind === 'trade_date')
+  const files = items.filter(item => item.kind !== 'trade_date')
+  return <>
+    {dates.length > 0 && <Typography.Text type="secondary">应到交易日 {dates[0].expected_date}</Typography.Text>}
+    <div className="freshness-list">{dates.map(item => {
+      const [status, color] = item.key === 'raw_data' && item.status === 'missing'
+        ? ['日行情表未发布', 'default'] : dateStatus[item.status] ?? ['状态未知', 'default']
+      return <div key={item.key}><div><Typography.Text>{item.label}</Typography.Text><Tag color={color}>{status}</Tag></div>
+        <Typography.Text>{item.trade_date ?? '—'}</Typography.Text></div>
+    })}</div>
+    {files.length > 0 && <details><summary>缓存文件状态</summary><div className="freshness-list">{files.map(item =>
+      <div key={item.key}><div><Typography.Text>{item.label}</Typography.Text><Tag>{item.status === 'ready' ? '存在' : '缺失'}</Tag></div>
+        {item.updated_at && <Typography.Text type="secondary">文件修改于 {new Date(item.updated_at).toLocaleString()}</Typography.Text>}
+      </div>)}</div></details>}
+  </>
+}
 
 export function RankingPage() {
   const navigate = useNavigate()
@@ -41,10 +65,12 @@ export function RankingPage() {
     </Card>
     <Row gutter={[16,16]}><Col span={24}><RankingScoreChart records={records}/></Col></Row>
     </div><aside className="dashboard-secondary">
-    <Card title="数据新鲜度"><div className="freshness-list">{(freshness.data ?? []).map(item => <div key={item.key}>
-      <div><Typography.Text>{item.label}</Typography.Text><Tag color={item.status === 'ready' ? 'success' : 'default'}>{item.status === 'ready' ? '已就绪' : '缺失'}</Tag></div>
-      <Typography.Text type="secondary">{item.updated_at ? new Date(item.updated_at).toLocaleString() : '—'}{item.size_bytes ? ` · ${(item.size_bytes / 1024).toFixed(1)} KB` : ''}</Typography.Text>
-    </div>)}</div></Card>    <Card title="独立留出集验证">
+    <Card title="数据新鲜度">
+      {freshness.error ? <Typography.Text type="warning">暂时无法核实数据日期</Typography.Text>
+        : freshness.isLoading ? <Typography.Text type="secondary">正在读取数据日期…</Typography.Text>
+        : <MarketDates items={freshness.data ?? []}/>}
+    </Card>
+    <Card title="独立留出集验证">
       {typeof target?.universe_next_day_up_probability === 'number' ? <>
         <Row gutter={[10, 10]}>
           <Col xs={12} lg={12}><Statistic title="同期股票池上涨基准" value={percentage(target.universe_next_day_up_probability)} precision={2} suffix="%" /></Col>

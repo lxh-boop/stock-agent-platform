@@ -93,6 +93,9 @@ export interface TargetValidation {
 export interface FreshnessItem {
   key: string
   label: string
+  kind?: 'trade_date' | 'file'
+  trade_date?: string | null
+  expected_date?: string
   status: 'ready' | 'missing' | string
   updated_at: string | null
   size_bytes: number | null

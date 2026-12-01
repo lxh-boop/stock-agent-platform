@@ -16,7 +16,11 @@ def test_compact_dashboard_models_news_settings_and_mobile():
         '/api/v1/web/dashboard/summary': {'ranking':{'available':True,'total':15}, 'model':{'backend':'ensemble'},
             'news':{'available':True,'total':3},'backtest':{'available':True,'metrics':{}},'feature_flags':{}},
         '/api/v1/web/dashboard/rankings': {'records':ranks,'total':15},
-        '/api/v1/web/dashboard/data-freshness': [{'key':'market','label':'市场数据','status':'ready','updated_at':'2026-11-27','size_bytes':1000}],
+        '/api/v1/web/dashboard/data-freshness': [
+            {'key':'raw_data','label':'行情日表','kind':'trade_date','status':'ready','trade_date':'2026-11-27','expected_date':'2026-11-27'},
+            {'key':'feature_data','label':'Alpha158 因子','kind':'trade_date','status':'missing','trade_date':None,'expected_date':'2026-11-27'},
+            {'key':'ranking','label':'榜单信号','kind':'trade_date','status':'stale','trade_date':'2026-09-22','expected_date':'2026-11-27'},
+        ],
         '/api/v1/web/models/metrics': {'metrics':{'rank_ic':.045},'selected_strategy':{'backend':'ensemble'}},
         '/api/v1/web/models/catalog': table,
         '/api/v1/web/models/search-results': {'candidates':table,'master_backtests':table,'target_results':table,'errors':{'records':[],'total':0}},
@@ -60,7 +64,8 @@ def test_compact_dashboard_models_news_settings_and_mobile():
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             if route == '/dashboard':
                 expect(page.locator('.dashboard-primary')).to_contain_text('测试股票14')
-                expect(page.locator('.dashboard-secondary')).to_contain_text('市场数据')
+                for text in ('应到交易日 2026-11-27', '行情日表', 'Alpha158 因子', '暂无数据', '榜单信号', '2026-09-22', '数据滞后'):
+                    expect(page.locator('.dashboard-secondary')).to_contain_text(text)
                 page.screenshot(path='browser-results/compact-ranking.png')
             if route == '/news':
                 page.get_by_role('button',name='查看详情',exact=True).click()
