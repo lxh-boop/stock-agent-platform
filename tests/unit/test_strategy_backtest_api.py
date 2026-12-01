@@ -52,6 +52,20 @@ def test_catalog_uses_current_identity(client,monkeypatch):
     assert client.get('/api/v1/web/backtests/catalog').json()['data']['owner']=='alice'
 
 
+def test_full_research_queue_returns_retryable_status(client, monkeypatch):
+    from server.task_runtime.store import ResearchQueueFull
+
+    def full(*args, **kwargs):
+        raise ResearchQueueFull('研究任务队列已满，请稍后重试')
+
+    monkeypatch.setattr(BacktestService, 'submit', full)
+    response = client.post('/api/v1/web/backtests', json={
+        'spec': params(), 'request_id': str(uuid4()), 'confirmed': True,
+    })
+    assert response.status_code == 429
+    assert '队列已满' in response.json()['detail']
+
+
 def test_old_latest_endpoint_and_unavailable_report(client,monkeypatch):
     assert client.get('/api/v1/web/backtests/latest').status_code==422
     def missing(_, **kwargs): raise KeyError('not your report')

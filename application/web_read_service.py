@@ -281,12 +281,26 @@ class WebReadApplicationService:
 
     def data_freshness(self) -> list[dict[str, Any]]:
         import config
+        from database.repositories.research_data_repository import ResearchDataRepository
+        from scheduler.account_scheduler import completed_signal_date
 
+        dates = ResearchDataRepository().market_signal_dates(config.ACTIVE_RANKING_MODEL_NAME)
+        expected = completed_signal_date()
+        rows: list[dict[str, Any]] = []
+        for key, label in (("raw_data", "行情日表"), ("feature_data", "Alpha158 因子"), ("ranking", "榜单信号")):
+            day = dates[key].isoformat() if dates[key] is not None else None
+            if day is None:
+                status = "missing"
+            elif day < expected:
+                status = "stale"
+            elif day > expected:
+                status = "ahead"
+            else:
+                status = "ready"
+            rows.append({"key": key, "label": label, "kind": "trade_date", "status": status,
+                         "trade_date": day, "expected_date": expected, "updated_at": None, "size_bytes": None})
         items = [
-            ("ranking", "最新排名", getattr(config, "RANKING_LATEST_PATH", "")),
             ("metrics", "主动排名模型指标", getattr(config, "ACTIVE_RANKING_MODEL_METRICS_PATH", "")),
-            ("raw_data", "最新行情", getattr(config, "LATEST_RAW_DATA_PATH", "")),
-            ("feature_data", "最新特征（按需计算）", getattr(config, "LATEST_RAW_DATA_PATH", "")),
             ("ranker_features", "截面排名特征缓存", getattr(config, "ACTIVE_RANKING_FEATURE_DIR", "")),
             ("news", "新闻缓存", getattr(config, "NEWS_CACHE_PATH", "")),
             ("announcement", "公告缓存", getattr(config, "ANNOUNCEMENT_CACHE_PATH", "")),
@@ -294,7 +308,6 @@ class WebReadApplicationService:
             ("rag_index", "RAG 索引", getattr(config, "RAG_INDEX_PATH", "")),
             ("backtest_nav", "回测净值", getattr(config, "BACKTEST_NAV_PATH", "")),
         ]
-        rows: list[dict[str, Any]] = []
         for key, label, raw_path in items:
             path = owned_path(raw_path)
             exists = bool(raw_path) and path.exists()
@@ -303,13 +316,14 @@ class WebReadApplicationService:
                 {
                     "key": key,
                     "label": label,
+                    "kind": "file",
                     "status": "ready" if exists else "missing",
                     "updated_at": (
                         datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat()
                         if stat is not None
                         else None
                     ),
-                    "size_bytes": (None if key == "feature_data" else int(stat.st_size) if stat is not None and path.is_file() else None),
+                    "size_bytes": int(stat.st_size) if stat is not None and path.is_file() else None,
                 }
             )
         return rows

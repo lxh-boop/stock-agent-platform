@@ -46,6 +46,36 @@ def shared(isolated_postgres_schema, monkeypatch, tmp_path):
         conn.commit()
 
 
+def test_dashboard_dates_follow_committed_shared_rows_not_file_timestamps(shared, monkeypatch):
+    from psycopg import sql
+    from application.web_read_service import web_read_service
+    from config import LATEST_RAW_DATA_PATH
+    from core.user_scope import owned_path
+
+    source, readers = shared
+    monkeypatch.setattr('scheduler.account_scheduler.completed_signal_date', lambda: '2026-11-30')
+    with user_scope(readers[0]):
+        path = owned_path(LATEST_RAW_DATA_PATH)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+        dates = {item['key']: item for item in web_read_service.data_freshness() if item['kind'] == 'trade_date'}
+        assert dates['raw_data']['status'] == 'missing'
+        assert dates['feature_data']['trade_date'] == dates['ranking']['trade_date'] == '2026-11-27'
+        assert dates['feature_data']['status'] == dates['ranking']['status'] == 'stale'
+        assert dates['ranking']['expected_date'] == '2026-11-30'
+
+    with get_connection(scoped=False) as conn:
+        price_table = sql.Identifier(user_schema(source), 'market_data_daily')
+        for day in ('20261127', '2026-11-30'):
+            conn.execute(sql.SQL('INSERT INTO {} (trade_date, stock_code) VALUES (%s,%s)').format(price_table),
+                         (day, '000001'))
+        conn.commit()
+    with user_scope(readers[1]):
+        market = next(item for item in web_read_service.data_freshness() if item['key'] == 'raw_data')
+        assert market['trade_date'] == '2026-11-30'
+        assert market['status'] == 'ready'
+
+
 def test_all_users_share_existing_data_without_market_table_copies(shared):
     from database.repositories import PredictionRepository
     from database.alpha158_store import Alpha158Store

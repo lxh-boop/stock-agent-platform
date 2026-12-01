@@ -37,4 +37,4 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install pytest pandas numpy pydantic requests pyyaml 'psycopg[binary]>=3.2,<4'
       - run: python -m compileall -q core database factor_storage.py factor_history.py factor_history_stream.py factor_provider.py data_tushare.py daily_incremental_update.py
-      - run: python -m pytest -q --disable-warnings tests/unit/test_alpha158_storage.py tests/integration/test_alpha158_postgres.py
+      - run: python -m pytest -q --disable-warnings tests/unit/test_alpha158_storage.py tests/unit/test_shared_market_coverage.py tests/integration/test_alpha158_postgres.py tests/integration/test_shared_market_publication.py

@@ -16,5 +16,8 @@ class DataFreshnessItem(BaseModel):
     key: str
     label: str
     status: str
+    kind: str = "file"
+    trade_date: str | None = None
+    expected_date: str | None = None
     updated_at: str | None = None
     size_bytes: int | None = None

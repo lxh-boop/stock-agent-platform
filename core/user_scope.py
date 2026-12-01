@@ -68,7 +68,9 @@ def owned_path(value: str | Path) -> Path:
         resolved = path.resolve()
         from core.market_scope import shared_market_enabled, shared_data_root
         if shared_market_enabled() and resolved.is_relative_to(shared_data_root()):
-            return resolved
+            from core.market_release import published_path
+            shared_root = shared_data_root()
+            return published_path(shared_root, resolved.relative_to(shared_root))
         if resolved.is_relative_to(root):
             return resolved
         if resolved.is_relative_to(root.parent):
@@ -88,7 +90,8 @@ def owned_path(value: str | Path) -> Path:
             result = (shared_root / Path(*relative.parts[1:])).resolve()
             if not result.is_relative_to(shared_root):
                 raise ValueError("shared_data_path_forbidden")
-            return result
+            from core.market_release import published_path
+            return published_path(shared_root, result.relative_to(shared_root))
     if relative.parts and relative.parts[0] in {"data", "outputs", "runtime", "logs"}:
         result = (root / relative).resolve()
         if not result.is_relative_to(root):

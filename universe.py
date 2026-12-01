@@ -324,7 +324,6 @@ def enrich_names_with_tushare(
     try:
         import tushare as ts
 
-        ts.set_token(token)
         pro = ts.pro_api(token)
         basic = pro.stock_basic(
             exchange="",
@@ -381,6 +380,8 @@ def _looks_like_permission_error(exc: Exception) -> bool:
 
 def read_csi300_from_tushare_index_weight(
     token: str,
+    *,
+    cache_paths: tuple[str, str] | None = None,
 ) -> dict[str, str]:
     """
     从 Tushare index_weight 获取最近一期 CSI300 成分股。
@@ -390,7 +391,6 @@ def read_csi300_from_tushare_index_weight(
     """
     import tushare as ts
 
-    ts.set_token(token)
     pro = ts.pro_api(token)
 
     errors: list[str] = []
@@ -464,7 +464,11 @@ def read_csi300_from_tushare_index_weight(
                 source=f"tushare_index_weight_{index_code}_{latest_date}",
                 effective_date=latest_date,
             )
-            _save_pool_cache(frame)
+            if cache_paths is None:
+                _save_pool_cache(frame)
+            else:
+                for path in cache_paths:
+                    _atomic_write_csv(frame, path)
 
             print(
                 "[Universe] CSI300 from Tushare index_weight: "

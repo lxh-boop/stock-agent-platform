@@ -1,0 +1,9 @@
+[Unit]
+Description=Publish the shared market snapshot after the A-share close
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/stock-agent-platform
+ExecStart=/usr/bin/bash %h/stock-agent-platform/deploy/run_shared_market.sh
+UMask=0077

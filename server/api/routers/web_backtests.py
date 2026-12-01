@@ -13,6 +13,7 @@ from core.user_scope import user_scope
 from server.api.contracts import OperationResponse
 from server.api.routers.web_common import web_ok
 from server.api.security import AuthUser, require_user
+from server.task_runtime.store import ResearchQueueFull
 
 router = APIRouter(prefix='/api/v1/web/backtests', tags=['web-backtests'])
 
@@ -23,6 +24,8 @@ def call(user: AuthUser, operation):
             return web_ok(operation())
         except KeyError:
             raise HTTPException(404, '记录不存在或不属于当前用户') from None
+        except ResearchQueueFull as exc:
+            raise HTTPException(429, str(exc)) from None
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         except HTTPException:

@@ -6,6 +6,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any
 
+from core.config.service_settings import get_service_settings
 from database.connection import get_connection
 from database.runtime_schema import ensure_runtime_schema
 from server.api.serialization import decode_transport, encode_transport
@@ -13,6 +14,15 @@ from server.task_runtime.routing import SERVICE_TASKS, service_tasks
 
 ACTIVE_STATUSES = {"queued", "running", "cancelling"}
 TERMINAL_STATUSES = {"succeeded", "failed", "cancelled", "timed_out", "interrupted"}
+ADMISSION_LOCK = 817513027
+# Every accepted task reserves execution capacity except a distributed research
+# task still waiting in the durable queue. API-local tasks spawn immediately.
+RESERVED_SLOTS = """status IN ('running','cancelling') OR
+                    (status='queued' AND execution_service<>'research')"""
+
+
+class ResearchQueueFull(ValueError):
+    """Admission was refused before a research task was created."""
 
 
 def utc_now() -> str:
@@ -42,16 +52,24 @@ class TaskStore:
     def create(self, *, task_id: str, task_type: str, request: dict[str, Any], owner_id: str = "", session_id: str = "", metadata: dict[str, Any] | None = None, timeout_seconds: int = 99600, max_retries: int = 0, max_active: int | None = None, execution_service: str = "api") -> dict[str, Any]:
         if execution_service != "api" and task_type not in service_tasks(execution_service):
             raise ValueError("task_service_mismatch")
-        now = utc_now()
+        queued_message = "研究任务已排队，等待执行，可在开始前取消" if execution_service == "research" else ""
         with self._connect() as conn:
             if max_active is not None:
                 # Serialize quota check and insert across API/worker processes.
                 # The transaction-scoped lock is released by commit/rollback.
-                conn.execute("SELECT pg_advisory_xact_lock(%s)", (817513027,))
-                count = conn.execute("SELECT count(*) AS n FROM task_runs WHERE status IN ('queued','running','cancelling')").fetchone()
-                active = int(count["n"])
-                if active >= max(1, int(max_active)):
-                    raise RuntimeError(f"Task concurrency limit reached: {active}/{max_active}")
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (ADMISSION_LOCK,))
+                if execution_service == "research":
+                    limit = get_service_settings().max_queued_research_tasks
+                    waiting = conn.execute("""SELECT count(*) AS n FROM task_runs
+                        WHERE execution_service='research' AND status='queued'""").fetchone()["n"]
+                    if waiting >= limit:
+                        raise ResearchQueueFull(f"研究任务队列已满（等待 {waiting}/{limit}），请稍后重试")
+                    queued_message = f"研究任务已排队，提交时已有 {waiting} 个任务在等待。轮到后自动执行，也可取消。"
+                else:
+                    active = conn.execute(f"SELECT count(*) AS n FROM task_runs WHERE {RESERVED_SLOTS}").fetchone()["n"]
+                    if active >= max(1, int(max_active)):
+                        raise RuntimeError(f"Task concurrency limit reached: {active}/{max_active}")
+            now = utc_now()
             conn.execute(
                 """INSERT INTO task_runs(
                        task_id,task_type,status,owner_id,session_id,request_json,metadata_json,
@@ -67,7 +85,7 @@ class TaskStore:
                     self._dump(request),
                     self._dump(metadata or {}),
                     0.0,
-                    "",
+                    queued_message,
                     now,
                     now,
                     max(1, int(timeout_seconds)),
@@ -78,7 +96,7 @@ class TaskStore:
                 ),
             )
             conn.execute("INSERT INTO task_events(task_id,event_type,data_json,created_at) VALUES(%s,%s,%s,%s)",
-                         (task_id, "queued", self._dump({"message": "任务已进入队列", "progress": 0, "execution_service": execution_service}), now))
+                         (task_id, "queued", self._dump({"message": queued_message or "任务已进入队列", "progress": 0, "execution_service": execution_service}), now))
             conn.commit()
         return self.get(task_id)
 
@@ -207,6 +225,16 @@ class TaskStore:
             raise ValueError("claim_token_required")
         now = utc_now()
         with self._connect() as conn:
+            if service == "research":
+                limit = get_service_settings().max_concurrent_tasks
+                # Claiming a waiting research task acquires its first execution
+                # slot. Serialize with admissions, including immediately spawned API work.
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (ADMISSION_LOCK,))
+                usage = conn.execute(f"""SELECT count(*) AS total,
+                    count(*) FILTER (WHERE execution_service='research') AS research
+                    FROM task_runs WHERE {RESERVED_SLOTS}""").fetchone()
+                if usage["total"] >= limit or usage["research"] >= max(1, limit - 1):
+                    return None
             row = conn.execute("""WITH next_task AS (
                    SELECT task_id FROM task_runs
                    WHERE execution_service=%s AND task_type=ANY(%s)
