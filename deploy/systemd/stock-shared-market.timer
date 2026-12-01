@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the shared research dataset after market close
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 19:10:00 Asia/Shanghai
+Persistent=true
+Unit=stock-shared-market.service
+
+[Install]
+WantedBy=timers.target

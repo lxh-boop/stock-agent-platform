@@ -1,0 +1,43 @@
+# Loaded only for the administrator's one-shot publication.
+services:
+  shared-market-publisher:
+    image: stock_prod-api
+    pull_policy: never
+    init: true
+    restart: "no"
+    mem_limit: "${STOCK_MARKET_WORKER_MEMORY_LIMIT:-512m}"
+    memswap_limit: "${STOCK_MARKET_WORKER_MEMORY_LIMIT:-512m}"
+    cpus: 1.0
+    working_dir: /app
+    entrypoint: ["python", "-u", "-m", "scripts.publish_shared_market"]
+    command: []
+    environment:
+      TZ: Asia/Shanghai
+      STOCK_APP_ENV: production
+      STOCK_MARKET_DATA_MODE: shared
+      STOCK_SHARED_DATA_ROOT: /app/shared_market_data
+      STOCK_TUSHARE_TOKEN_FILE: /run/secrets/shared_tushare_token
+      STOCK_POSTGRES_HOST: postgres
+      STOCK_POSTGRES_PORT: "5432"
+      STOCK_POSTGRES_DB: stock_daily_app
+      STOCK_POSTGRES_USER: stock_app
+      STOCK_POSTGRES_PASSWORD: "${STOCK_POSTGRES_PASSWORD:?STOCK_POSTGRES_PASSWORD is required}"
+      STOCK_POSTGRES_SCHEMA: stock_app
+      STOCK_POSTGRES_RUNTIME_SCHEMA: stock_runtime
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    volumes:
+      - type: bind
+        source: ${STOCK_SHARED_DATA_HOST_PATH:?An existing shared data source is required}
+        target: /app/shared_market_data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${STOCK_MARKET_TOKEN_HOST_FILE:?An administrator token file is required}
+        target: /run/secrets/shared_tushare_token
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./data:/app/data:ro
+      - ./models:/app/models:ro

@@ -128,3 +128,25 @@ Compose 将该目录只读挂载，不挂载源用户的输出、密钥或运行
 验收应包含两个账号读取同一排名及因子、共享视图拒绝写入、新账号不创建市场数据表，
 以及个人报告和因子定义不能跨账号读取。
 已有个人市场表不自动删除；回退时将模式改为 `personal` 并重建应用容器即可恢复原数据路径。
+
+### 统一日更（独立维护进程）
+
+在部署主机用维护账号运行。先确认 `deploy/server.env` 已设置现有共享行情目录的绝对路径 `STOCK_SHARED_DATA_HOST_PATH`，管理员开通的数据源能读取行情及生产模型依赖的特征。仅将授权给平台的 Tushare 凭据存放在部署用户的 `~/.config/stock-market/tushare-token`（权限 600 或 400）。自定义位置通过 `STOCK_MARKET_TOKEN_HOST_FILE` 指定。凭据由管理员维护进程只读挂载，普通 API 和任务容器沿用原共享只读挂载。
+
+```bash
+cd ~/stock-agent-platform
+bash deploy/run_shared_market.sh --check
+bash deploy/run_shared_market.sh
+```
+
+先确认单次发布成功、首页的行情日、因子日和榜单日一致，再启用每天的更新。在部署用户的 systemd 用户会话下执行：
+
+```bash
+mkdir -p ~/.config/systemd/user
+install -m 644 deploy/systemd/stock-shared-market.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now stock-shared-market.timer
+systemctl --user list-timers stock-shared-market.timer
+```
+
+定时器按北京时间周一至周五 19:10 唤起，发布程序按交易日历选择数据日期。无人登录时自动运行需开启该部署账号的 systemd linger。可用 `loginctl show-user "$USER" -p Linger` 查看。用 `journalctl --user -u stock-shared-market.service -n 30` 查看本次结果，排除失败原因后用 `systemctl --user start stock-shared-market.service` 补跑。停用自动运行可执行 `systemctl --user disable --now stock-shared-market.timer`。
