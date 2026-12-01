@@ -14,7 +14,7 @@ services:
     environment:
       TZ: Asia/Shanghai
       STOCK_APP_ENV: production
-      STOCK_MARKET_DATA_MODE: shared
+      STOCK_MARKET_DATA_MODE: "${STOCK_MARKET_DATA_MODE:?Shared market mode must be configured on this deployment}"
       STOCK_SHARED_DATA_ROOT: /app/shared_market_data
       STOCK_TUSHARE_TOKEN_FILE: /run/secrets/shared_tushare_token
       STOCK_POSTGRES_HOST: postgres
