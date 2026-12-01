@@ -60,6 +60,7 @@ class ServiceSettings:
     recover_interrupted_on_start: bool
     runtime_scheduler_enabled: bool
     max_concurrent_tasks: int
+    max_queued_research_tasks: int
     max_parallel_requests: int
     max_parallel_workers: int
     max_parallel_tools: int
@@ -88,6 +89,7 @@ class ServiceSettings:
                 source.get("STOCK_APP_RUNTIME_SCHEDULER_ENABLED"), True
             ),
             max_concurrent_tasks=_int(source.get("STOCK_AGENT_MAX_CONCURRENT_TASKS"), 4),
+            max_queued_research_tasks=_int(source.get("STOCK_RESEARCH_QUEUE_LIMIT"), 8),
             max_parallel_requests=_int(source.get("AGENT_MAX_PARALLEL_REQUESTS"), 3),
             max_parallel_workers=_int(source.get("AGENT_MAX_PARALLEL_WORKERS"), 6),
             max_parallel_tools=_int(source.get("AGENT_MAX_PARALLEL_TOOLS"), 8),

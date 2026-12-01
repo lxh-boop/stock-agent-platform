@@ -11,6 +11,7 @@ x-executor-env: &executor-env
   STOCK_AGENT_RECOVER_INTERRUPTED_ON_START: "0"
   STOCK_TASK_EXECUTION_MODE: distributed
   STOCK_AGENT_MAX_CONCURRENT_TASKS: "${STOCK_AGENT_MAX_CONCURRENT_TASKS:-4}"
+  STOCK_RESEARCH_QUEUE_LIMIT: "${STOCK_RESEARCH_QUEUE_LIMIT:-8}"
   STOCK_POSTGRES_HOST: postgres
   STOCK_POSTGRES_PORT: "5432"
   STOCK_POSTGRES_DB: stock_daily_app
@@ -63,6 +64,7 @@ services:
     image: stock_prod-api
     environment:
       STOCK_TASK_EXECUTION_MODE: distributed
+      STOCK_RESEARCH_QUEUE_LIMIT: "${STOCK_RESEARCH_QUEUE_LIMIT:-8}"
     mem_limit: "${STOCK_API_MEMORY_LIMIT:-1300m}"
     depends_on:
       agent-worker:

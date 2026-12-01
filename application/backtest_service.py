@@ -79,7 +79,7 @@ class BacktestService:
                 return tasks.get(row['task_id'])
             active = tasks.list(owner_id=owner, task_type='backtest.run', active_only=True, limit=1)
             if active:
-                raise ValueError('本人已有回测正在运行，请先完成或取消它')
+                raise ValueError('本人已有研究任务排队或运行中，请等待完成或先取消任务')
             return task_manager.submit(task_type='backtest.run', owner_id=owner, session_id=session_id,
                 kwargs={'spec': parsed, 'run_id': ident, 'kind': kind},
                 metadata={'request_id': ident, 'spec_hash': hashed, 'scope': 'account', 'kind': kind},
