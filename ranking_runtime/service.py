@@ -152,6 +152,7 @@ def generate_active_ranking(
     prediction_date: str,
     feature_data: pd.DataFrame | None = None,
     feature_dir: str | Path = ACTIVE_RANKING_FEATURE_DIR,
+    candidate_codes: set[str] | None = None,
     manifest_path: str | Path = ACTIVE_MODEL_MANIFEST_PATH,
     model_dir: str | Path = ACTIVE_MODEL_DIR,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
@@ -172,6 +173,8 @@ def generate_active_ranking(
         required_features=ensemble.required_features,
         source_lookback_trading_days=lookback,
     )
+    if candidate_codes is not None:
+        panel = panel.loc[panel["code"].isin(candidate_codes)].copy()
     minimum_candidates = int((manifest.get("inference") or {}).get("minimum_candidates") or 15)
     if len(panel) < minimum_candidates:
         raise RuntimeError(

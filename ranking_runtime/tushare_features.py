@@ -133,8 +133,16 @@ def _fetch_missing_dates(
     fetch,
     keys: list[str],
     required: bool,
+    required_target_codes: set[str] | None = None,
 ) -> None:
     cached = _cached_dates(path)
+    if required_target_codes and trade_dates[-1] in cached:
+        target = trade_dates[-1]
+        seen = set()
+        for part in pd.read_csv(path, usecols=["trade_date", "ts_code"], dtype=str, chunksize=32000):
+            seen.update(part.loc[part["trade_date"].eq(target), "ts_code"].str[:6])
+        if not required_target_codes.issubset(seen):
+            cached.discard(target)  # a date stamp on a partial response must not suppress a retry
     missing = [trade_date for trade_date in trade_dates if trade_date not in cached]
     if not missing:
         report["endpoints"][name] = {
@@ -278,6 +286,7 @@ def refresh_ranker_features_through(
     signal_date: str,
     stock_codes: set[str] | list[str],
     feature_dir: str | Path = ACTIVE_RANKING_FEATURE_DIR,
+    required_target_codes: set[str] | None = None,
 ) -> dict[str, Any]:
     trade_date = str(signal_date).replace("-", "")[:8]
     if len(trade_date) != 8:
@@ -315,6 +324,7 @@ def refresh_ranker_features_through(
         ),
         keys=["ts_code", "trade_date"],
         required=True,
+        required_target_codes=required_target_codes,
     )
     _fetch_missing_dates(
         report=report,
@@ -326,6 +336,7 @@ def refresh_ranker_features_through(
         ),
         keys=["ts_code", "trade_date"],
         required=True,
+        required_target_codes=required_target_codes,
     )
     _fetch_missing_index_dates(
         pro=pro,

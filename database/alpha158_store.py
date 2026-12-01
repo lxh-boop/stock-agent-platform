@@ -120,33 +120,40 @@ class Alpha158Store:
         """Exact-day ranking context only: do not materialize the 158 feature columns."""
         self._check_owner()
         from psycopg import sql
-        fields = ('name', 'close', 'amount', 'volume', 'pct_chg',
-                  'ret_5', 'ret_20', 'vol_20', 'drawdown_20')
-        columns = ['date', 'code', *fields]
         with transaction() as conn:
             if shared_market_enabled():
                 schema = market_schema(self.owner)
                 if not conn.execute('SELECT to_regclass(%s) AS name', (schema + '.alpha158_state',)).fetchone()['name']:
-                    return pd.DataFrame(columns=columns)
+                    return pd.DataFrame(columns=['date', 'code', *_CONTEXT_FIELDS])
                 table = sql.Identifier(schema, 'alpha158_daily')
             else:
                 table, _ = self._ensure(conn)
-            projections = sql.SQL(', ').join(
-                sql.SQL('source_payload -> {} AS {}').format(sql.Literal(key), sql.Identifier(key))
-                for key in fields)
-            condition = sql.SQL('feature_version=%s AND trade_date=%s')
-            params: list[Any] = [feature_version(), as_date(signal_date)]
-            if stock_codes is not None:
-                condition += sql.SQL(' AND stock_code=ANY(%s)')
-                params.append([str(code).zfill(6) for code in stock_codes])
-            rows = conn.execute(sql.SQL('SELECT trade_date AS date, stock_code AS code, {} FROM {} WHERE {} ORDER BY stock_code').format(
-                projections, table, condition), params).fetchall()
-        result = pd.DataFrame.from_records(rows, columns=columns)
-        result['date'] = pd.to_datetime(result['date'])
-        for key in fields:
-            if key != 'name':
-                result[key] = pd.to_numeric(result[key], errors='coerce').astype('float64')
-        return result
+            return read_market_context_rows(conn, table, signal_date, stock_codes)
+
+
+_CONTEXT_FIELDS = ('name', 'close', 'amount', 'volume', 'pct_chg', 'ret_5', 'ret_20', 'vol_20', 'drawdown_20')
+
+
+def read_market_context_rows(conn, table, signal_date, stock_codes):
+    from psycopg import sql
+    fields = _CONTEXT_FIELDS
+    columns = ['date', 'code', *fields]
+    projections = sql.SQL(', ').join(
+        sql.SQL('source_payload -> {} AS {}').format(sql.Literal(key), sql.Identifier(key))
+        for key in fields)
+    condition = sql.SQL('feature_version=%s AND trade_date=%s')
+    params: list[Any] = [feature_version(), as_date(signal_date)]
+    if stock_codes is not None:
+        condition += sql.SQL(' AND stock_code=ANY(%s)')
+        params.append([str(code).zfill(6) for code in stock_codes])
+    rows = conn.execute(sql.SQL('SELECT trade_date AS date, stock_code AS code, {} FROM {} WHERE {} ORDER BY stock_code').format(
+        projections, table, condition), params).fetchall()
+    result = pd.DataFrame.from_records(rows, columns=columns)
+    result['date'] = pd.to_datetime(result['date'])
+    for key in fields:
+        if key != 'name':
+            result[key] = pd.to_numeric(result[key], errors='coerce').astype('float64')
+    return result
 
 
 class _Writer:

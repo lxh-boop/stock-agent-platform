@@ -9,6 +9,10 @@ def install_shared_market_views(conn, source_schema: str) -> dict:
 
     source = validate_source_schema(source_schema)
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("shared-market-install",))
+    from core.market_release import published_generation
+    state = published_generation(conn)
+    if state and state["source_schema"] != source:
+        raise ValueError("managed_market_source_switch_requires_republication")
     available = {row["table_name"] for row in conn.execute(
         "SELECT table_name FROM information_schema.tables WHERE table_schema=%s AND table_type='BASE TABLE'",
         (source,),

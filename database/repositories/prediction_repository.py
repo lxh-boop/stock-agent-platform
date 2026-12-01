@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from contextlib import nullcontext
 import json
 from pathlib import Path
 from typing import Any
@@ -167,6 +168,7 @@ class PredictionRepository:
         *,
         source_kind: str = "ranking",
         exclusive_scope: bool = False,
+        connection=None,
     ) -> list[dict[str, Any]]:
         normalized = [self.normalize_ranking_record(row, source_kind=source_kind) for row in records]
         if not normalized:
@@ -178,7 +180,7 @@ class PredictionRepository:
             for row in normalized
         }
 
-        with self.store.transaction() as conn:
+        with (self.store.transaction() if connection is None else nullcontext(connection)) as conn:
             if exclusive_scope:
                 for trade_date, _model_name, kind in snapshot_keys:
                     self.store.delete_where(
