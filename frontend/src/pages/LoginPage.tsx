@@ -101,13 +101,13 @@ export function LoginPage() {
   )
 
   return (
-    <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#f5f7fa' }}>
-      <Card style={{ width: 400 }}>
+    <div style={{ minHeight: '100dvh', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', placeItems: 'center', padding: 12, background: '#f5f7fa' }}>
+      <Card style={{ width: '100%', maxWidth: 400 }}>
         <Typography.Title level={3} style={{ textAlign: 'center', marginBottom: 4 }}>
           A股每日股票评分系统
         </Typography.Title>
         <Typography.Paragraph type="secondary" style={{ textAlign: 'center' }}>
-          登录后使用 AI Agent 与模拟盘工作台
+          登录后查看股票排行、研究因子并运行策略回测
         </Typography.Paragraph>
         {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} /> : null}
         <Tabs
