@@ -4,10 +4,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export STOCK_MARKET_TOKEN_HOST_FILE="${STOCK_MARKET_TOKEN_HOST_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/stock-market/tushare-token}"
 if [[ ! -f "$STOCK_MARKET_TOKEN_HOST_FILE" || ! -s "$STOCK_MARKET_TOKEN_HOST_FILE" ]]; then
-  echo 'Shared market provider credential is missing or empty.' >&2
-  exit 2
-fi
-if [[ "$(stat -c '%a' "$STOCK_MARKET_TOKEN_HOST_FILE")" != 600 && "$(stat -c '%a' "$STOCK_MARKET_TOKEN_HOST_FILE")" != 400 ]]; then
+  if [[ $# == 1 && "$1" == --check ]]; then
+    # Inspect the other prerequisites before a provider credential is installed.
+    STOCK_MARKET_TOKEN_HOST_FILE=/dev/null
+  else
+    echo 'Shared market provider credential is missing or empty.' >&2
+    exit 2
+  fi
+elif [[ "$(stat -c '%a' "$STOCK_MARKET_TOKEN_HOST_FILE")" != 600 && "$(stat -c '%a' "$STOCK_MARKET_TOKEN_HOST_FILE")" != 400 ]]; then
   echo 'The administrator credential file must have mode 600 or 400.' >&2
   exit 2
 fi
