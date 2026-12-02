@@ -56,17 +56,16 @@ class WebReadApplicationService:
 
     def dashboard_summary(self) -> dict[str, Any]:
         from application.dashboard_service import dashboard_service
+        from application.web_settings_service import web_settings_service
+        from news_data import count_cached_events
 
-        ranking = self.ranking()
-        nav, backtest_metrics, _trades, _predictions = dashboard_service.load_backtest_outputs()
-        events = dashboard_service.load_news_events_for_app()
-        selected = self.selected_strategy()
-        local_cfg = self.public_settings()
+        local_cfg = web_settings_service.model_settings()
+        event_count = count_cached_events() if local_cfg["feature_flags"]["news"] else 0
         snapshot = dashboard_service.get_ranking_file_snapshot()
         return {
             "ranking": {
-                "available": ranking is not None and not getattr(ranking, "empty", True),
-                "total": int(len(ranking)) if ranking is not None else 0,
+                "available": snapshot["exists"],
+                "total": snapshot["rows"],
                 "signal_date": snapshot.get("signal_date") or "",
                 "prediction_date": snapshot.get("prediction_date") or "",
                 "updated_at": snapshot.get("mtime_text") if snapshot.get("exists") else None,
@@ -74,16 +73,13 @@ class WebReadApplicationService:
             "model": {
                 "backend": local_cfg.get("model_backend"),
                 "version": local_cfg.get("model_version"),
-                "selected_strategy": selected,
+                "selected_strategy": self.selected_strategy(),
                 "metrics_available": self.metrics() is not None,
             },
-            "backtest": {
-                "available": nav is not None and not getattr(nav, "empty", True),
-                "metrics": backtest_metrics or {},
-            },
+            "backtest": dashboard_service.backtest_status(),
             "news": {
-                "available": not getattr(events, "empty", True),
-                "total": int(len(events)) if events is not None else 0,
+                "available": event_count > 0,
+                "total": event_count,
             },
             "feature_flags": local_cfg.get("feature_flags", {}),
         }
@@ -163,9 +159,7 @@ class WebReadApplicationService:
         data.loc[market_close.notna(), "close_source"] = "signal_ohlc"
         return data.drop(columns=["_signal_code", "_signal_date", "_ranking_close"])
 
-    def ranking_page(self, *, offset: int = 0, limit: int = 100) -> dict[str, Any]:
-        import pandas as pd
-
+    def _target_validation(self) -> dict[str, Any] | None:
         metrics = self.metrics()
         validation = metrics.get("historical_validation", {}) if isinstance(metrics, dict) else {}
         target_validation = None
@@ -204,6 +198,53 @@ class WebReadApplicationService:
                 "target_met": bool(validation.get("target_met")),
                 "promotion_status": self._text(validation.get("promotion_status")),
             }
+        return target_validation
+
+    def _top15_statistics(self, summary: Any) -> dict[str, Any] | None:
+        if self._safe_number(summary.get("top15_daily_average_up_rate")) is None:
+            return None
+        return {
+            "top5_daily_average_up_rate": self._safe_number(summary.get("top5_daily_average_up_rate")),
+            "top10_daily_average_up_rate": self._safe_number(summary.get("top10_daily_average_up_rate")),
+            "daily_average_up_rate": self._safe_number(summary.get("top15_daily_average_up_rate")),
+            "observation_days": self._safe_number(summary.get("top15_observation_days")),
+            "complete_days": self._safe_number(summary.get("top15_complete_days")),
+            "observation_count": self._safe_number(summary.get("top15_observation_count")),
+            "rise_count": self._safe_number(summary.get("top15_rise_count")),
+            "top_k": self._safe_number(summary.get("calibration_top_k")),
+            "start_date": self._text(summary.get("top15_start_date")),
+            "end_date": self._text(summary.get("top15_end_date")),
+            "target": self._text(summary.get("calibration_target")),
+        }
+
+    def ranking_overview(self) -> dict[str, Any]:
+        from database.repositories import PredictionRepository
+        from ranking_runtime.settings import ACTIVE_MODEL_NAME
+
+        points, stats = PredictionRepository().latest_ranking_overview(ACTIVE_MODEL_NAME)
+        return {"points": points, "top15_statistics": self._top15_statistics(stats),
+                "target_validation": self._target_validation()}
+
+    def ranking_table(self, *, offset: int, limit: int) -> dict[str, Any]:
+        import pandas as pd
+        from database.repositories import PredictionRepository
+        from ranking_runtime.settings import ACTIVE_MODEL_NAME
+
+        total, rows = PredictionRepository().latest_ranking_table(ACTIVE_MODEL_NAME, offset, limit)
+        columns = ["rank", "code", "name", "model_score", "member_1_rank_pct", "member_2_rank_pct",
+                   "historical_rank_bucket_up_rate", "close", "date", "prediction_date", "ohlc_available"]
+        records = []
+        if rows:
+            frame = pd.DataFrame(rows, columns=columns)
+            frame["code"] = frame["code"].astype(str).str.zfill(6)
+            data = self._attach_signal_date_ohlc(frame)
+            records = data[columns]
+        return {"records": records, "total": total, "offset": offset, "limit": limit}
+
+    def ranking_page(self, *, offset: int = 0, limit: int = 100) -> dict[str, Any]:
+        import pandas as pd
+
+        target_validation = self._target_validation()
         frame = self.ranking()
         if frame is None or getattr(frame, "empty", True):
             return {
@@ -240,34 +281,7 @@ class WebReadApplicationService:
         if "top15_daily_average_up_rate" in data.columns:
             available = data[data["top15_daily_average_up_rate"].notna()]
             if not available.empty:
-                summary = available.iloc[0]
-                top15_statistics = {
-                    "top5_daily_average_up_rate": self._safe_number(
-                        summary.get("top5_daily_average_up_rate")
-                    ),
-                    "top10_daily_average_up_rate": self._safe_number(
-                        summary.get("top10_daily_average_up_rate")
-                    ),
-                    "daily_average_up_rate": self._safe_number(
-                        summary.get("top15_daily_average_up_rate")
-                    ),
-                    "observation_days": self._safe_number(
-                        summary.get("top15_observation_days")
-                    ),
-                    "complete_days": self._safe_number(
-                        summary.get("top15_complete_days")
-                    ),
-                    "observation_count": self._safe_number(
-                        summary.get("top15_observation_count")
-                    ),
-                    "rise_count": self._safe_number(
-                        summary.get("top15_rise_count")
-                    ),
-                    "top_k": self._safe_number(summary.get("calibration_top_k")),
-                    "start_date": self._text(summary.get("top15_start_date")),
-                    "end_date": self._text(summary.get("top15_end_date")),
-                    "target": self._text(summary.get("calibration_target")),
-                }
+                top15_statistics = self._top15_statistics(available.iloc[0])
         start = max(int(offset), 0)
         size = min(max(int(limit), 1), 500)
         return {

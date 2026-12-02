@@ -1,7 +1,9 @@
+import { Suspense } from 'react'
 import { App as AntApp, ConfigProvider, theme } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import { BrowserRouter } from 'react-router-dom'
 import { ErrorBoundary } from './components/common/ErrorBoundary'
+import { PageLoading } from './components/common/PageLoading'
 import { useRecoveredTask } from './hooks/useRecoveredTask'
 import { useTaskEvents } from './hooks/useTaskEvents'
 import { AppLayout } from './layouts/AppLayout'
@@ -22,7 +24,9 @@ export default function App() {
         <BrowserRouter>
           <RuntimeBridge />
           <ErrorBoundary>
-            <AppLayout><AppRoutes /></AppLayout>
+            <AppLayout>
+              <Suspense fallback={<PageLoading />}><AppRoutes /></Suspense>
+            </AppLayout>
           </ErrorBoundary>
         </BrowserRouter>
       </AntApp>

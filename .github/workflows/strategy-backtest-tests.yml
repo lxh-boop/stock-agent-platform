@@ -55,6 +55,7 @@ jobs:
           tests/integration/test_task_service_postgres.py
           tests/integration/test_strategy_backtest_postgres.py
           tests/integration/test_strategy_workspace_postgres.py
+          tests/integration/test_dashboard_ranking_postgres.py
           tests/integration/test_alpha158_postgres.py
           tests/integration/test_account_datasets_postgres.py
           tests/integration/test_factor_catalog_postgres.py

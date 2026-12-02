@@ -54,6 +54,18 @@ class WebSettingsApplicationService:
             raise ValueError("invalid_endpoint")
         return endpoint
 
+    @staticmethod
+    def model_settings() -> dict[str, Any]:
+        return {
+            "model_backend": ACTIVE_MODEL_BACKEND,
+            "model_version": ACTIVE_MODEL_VERSION,
+            "feature_flags": {
+                "news": bool(getattr(config, "ENABLE_NEWS_FEATURES", False)),
+                "rag": bool(getattr(config, "ENABLE_RAG", False)),
+                "llm_explainer": bool(getattr(config, "ENABLE_LLM_EXPLAINER", False)),
+            },
+        }
+
     def public_settings(self) -> dict[str, Any]:
         cfg = load_local_config()
         mode = self._text(cfg.get("llm_mode") or "api").lower()
@@ -75,15 +87,9 @@ class WebSettingsApplicationService:
 
         return {
             "universe": self._text(getattr(config, "UNIVERSE", "")),
-            "model_backend": ACTIVE_MODEL_BACKEND,
-            "model_version": ACTIVE_MODEL_VERSION,
+            **self.model_settings(),
             "default_topk": int(getattr(config, "TOPK", 10) or 10),
             "current_user_id": self._text(cfg.get("current_user_id") or "default"),
-            "feature_flags": {
-                "news": bool(getattr(config, "ENABLE_NEWS_FEATURES", False)),
-                "rag": bool(getattr(config, "ENABLE_RAG", False)),
-                "llm_explainer": bool(getattr(config, "ENABLE_LLM_EXPLAINER", False)),
-            },
             "credentials": {
                 "tushare_configured": bool(saved_tushare or default_tushare),
                 "llm_configured": bool(runtime.is_configured),

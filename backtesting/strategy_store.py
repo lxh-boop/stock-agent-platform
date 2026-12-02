@@ -287,14 +287,21 @@ def reconcile(run_id, status, *, require_unattached=False):
             (status, error, UUID(run_id) if status in ACTIVE else None, link['strategy_id'], UUID(run_id)))
 
 
-def _select():
+def _select(strategies=None):
+    # Materialize the curve and its length once per report. Inlining these
+    # expressions makes PostgreSQL unpack the full report for every point.
     return sql.SQL('''SELECT s.*, CASE WHEN r.run_id IS NULL THEN NULL ELSE
         (r.report - %s::text[]) || jsonb_build_object('run_id',r.run_id::text,'created_at',r.created_at,
-            'equity',COALESCE((SELECT jsonb_agg(value ORDER BY ordinal)
-            FROM jsonb_array_elements(COALESCE(r.report->'equity','[]')) WITH ORDINALITY AS p(value,ordinal)
-            WHERE ordinal=1 OR ordinal=jsonb_array_length(r.report->'equity')
-               OR mod(ordinal-1,GREATEST(1,CEIL((jsonb_array_length(r.report->'equity')-1)/99.0)::bigint))=0),'[]')) END AS latest_report
-        FROM {} s LEFT JOIN {} r ON r.run_id=s.latest_run_id''').format(table('backtest_strategy'), table('backtest_run'))
+            'equity',COALESCE((
+                WITH curve AS MATERIALIZED (SELECT COALESCE(NULLIF(r.report->'equity','null'::jsonb),'[]'::jsonb) AS points),
+                     sized AS MATERIALIZED (SELECT points,jsonb_array_length(points) AS point_count FROM curve)
+                SELECT jsonb_agg(value ORDER BY ordinal)
+                FROM sized CROSS JOIN LATERAL jsonb_array_elements(points) WITH ORDINALITY AS p(value,ordinal)
+                WHERE ordinal=1 OR ordinal=point_count
+                   OR mod(ordinal-1,GREATEST(1,CEIL((point_count-1)/99.0)::bigint))=0
+            ),'[]')) END AS latest_report
+        FROM {} s LEFT JOIN {} r ON r.run_id=s.latest_run_id''').format(
+        table('backtest_strategy') if strategies is None else strategies, table('backtest_run'))
 
 
 def serialize(row):
@@ -326,7 +333,9 @@ def listing(limit=30, offset=0):
     with transaction() as conn:
         strategies = ensure(conn)
         reports = _reports(conn)
-        rows = conn.execute(_select() + sql.SQL(' ORDER BY s.updated_at DESC,s.strategy_id LIMIT %s OFFSET %s'), (list(ROW_KINDS), limit, offset)).fetchall()
+        page = sql.SQL('(SELECT * FROM {} ORDER BY updated_at DESC,strategy_id LIMIT %s OFFSET %s)').format(strategies)
+        rows = conn.execute(_select(page) + sql.SQL(' ORDER BY s.updated_at DESC,s.strategy_id'),
+                            (list(ROW_KINDS), limit, offset)).fetchall()
         stats = conn.execute(sql.SQL('''SELECT COUNT(*) AS total,
             COUNT(*) FILTER(WHERE s.last_status='draft') AS draft,
             COUNT(*) FILTER(WHERE s.last_status IN ('queued','running','cancelling')) AS running,

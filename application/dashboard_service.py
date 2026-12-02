@@ -233,10 +233,8 @@ class DashboardApplicationService:
         from database.repositories import PredictionRepository
 
         del path
-        rows = PredictionRepository().list_latest_predictions(
-            model_name=ACTIVE_MODEL_NAME,
-        )
-        if not rows:
+        first = PredictionRepository().latest_ranking_snapshot(ACTIVE_MODEL_NAME)
+        if not first:
             return {
                 "exists": False,
                 "path": "database/model_prediction",
@@ -246,7 +244,6 @@ class DashboardApplicationService:
                 "signal_date": "",
                 "prediction_date": "",
             }
-        first = rows[0]
         updated_at = str(first.get("updated_at") or first.get("created_at") or "")
         updated_time = pd.to_datetime(updated_at, errors="coerce")
         mtime = float(updated_time.timestamp()) if pd.notna(updated_time) else 0.0
@@ -259,7 +256,7 @@ class DashboardApplicationService:
                 if pd.notna(updated_time)
                 else ""
             ),
-            "rows": len(rows),
+            "rows": int(first["total"]),
             "signal_date": str(first.get("trade_date") or first.get("date") or ""),
             "prediction_date": str(
                 first.get("prediction_for_date")
@@ -382,18 +379,23 @@ class DashboardApplicationService:
             return None
 
     @staticmethod
+    def active_backtest_metrics() -> dict[str, Any] | None:
+        metrics = DashboardApplicationService.load_json_file(BACKTEST_METRICS_PATH)
+        if metrics is not None and str(metrics.get("model_name") or "").strip() == ACTIVE_MODEL_NAME:
+            return metrics
+        return None
+
+    @staticmethod
+    def backtest_status() -> dict[str, Any]:
+        metrics = DashboardApplicationService.active_backtest_metrics()
+        nav = owned_path(BACKTEST_NAV_PATH)
+        available = metrics is not None and nav.is_file() and not pd.read_csv(nav, nrows=1).empty
+        return {"available": available, "metrics": metrics or {}}
+
+    @staticmethod
     def load_backtest_outputs() -> tuple[Any, Any, Any, Any]:
         nav_df = trades_df = predictions_df = None
-        metrics_data = None
-        if owned_path(BACKTEST_METRICS_PATH).exists():
-            try:
-                candidate_metrics = json.loads(
-                    owned_path(BACKTEST_METRICS_PATH).read_text(encoding="utf-8")
-                )
-                if str(candidate_metrics.get("model_name") or "").strip() == ACTIVE_MODEL_NAME:
-                    metrics_data = candidate_metrics
-            except Exception:
-                metrics_data = None
+        metrics_data = DashboardApplicationService.active_backtest_metrics()
         if metrics_data is None:
             return None, None, None, None
         if owned_path(BACKTEST_NAV_PATH).exists():
