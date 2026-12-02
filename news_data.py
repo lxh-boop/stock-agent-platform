@@ -8,6 +8,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
+from functools import lru_cache
 from urllib.parse import quote
 
 import pandas as pd
@@ -420,6 +421,34 @@ def load_event_cache(stock_pool: dict | None = None) -> pd.DataFrame:
     data = data.drop_duplicates(subset=["date", "code", "title"], keep="last")
     data = data.sort_values(["date", "code", "publish_time"]).reset_index(drop=True)
     return data
+
+
+@lru_cache(maxsize=16)
+def _event_count_for_files(versions: tuple) -> int:
+    keys = ["date", "code", "title"]
+    batches = []
+    for path, *_version in versions:
+        columns = pd.read_csv(path, nrows=0).columns
+        # New caches already have canonical identity columns. Legacy layouts
+        # still go through the same column aliases and normalization as the feed.
+        usecols = keys if set(keys).issubset(columns) else None
+        frame = pd.read_csv(path, dtype={"code": str}, usecols=usecols)
+        batches.append(normalize_event_records(frame)[keys])
+    return len(pd.concat(batches).drop_duplicates()) if batches else 0
+
+
+def count_cached_events() -> int:
+    try:
+        versions = []
+        for source in (NEWS_CACHE_PATH, ANNOUNCEMENT_CACHE_PATH):
+            path = owned_path(source).resolve()
+            if path.is_file():
+                stat = path.stat()
+                versions.append((path, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino))
+        return _event_count_for_files(tuple(versions))
+    except (OSError, UnicodeError, ValueError):
+        # Preserve the feed's per-file recovery if a cache is replaced or malformed.
+        return len(load_event_cache())
 
 
 def _merge_and_save_cache(path: str, new_df: pd.DataFrame, source: str) -> pd.DataFrame:

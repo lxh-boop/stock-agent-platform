@@ -1,23 +1,24 @@
-import { useEffect } from 'react'
+import { lazy, useEffect } from 'react'
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { Spin } from 'antd'
-import { HealthPage } from '../pages/HealthPage'
-import { LoginPage } from '../pages/LoginPage'
-import { RuntimePage } from '../pages/RuntimePage'
-import { NotFoundPage } from '../pages/NotFoundPage'
-import { RankingPage } from '../pages/dashboard/RankingPage'
-import { StockDetailPage } from '../pages/dashboard/StockDetailPage'
-import { ModelMetricsPage } from '../pages/dashboard/ModelMetricsPage'
-import { ModelSearchPage } from '../pages/dashboard/ModelSearchPage'
-import { BacktestPage } from '../pages/dashboard/BacktestPage'
-import { NewsPage } from '../pages/dashboard/NewsPage'
-import { SettingsPage } from '../pages/dashboard/SettingsPage'
-import { SystemMonitorPage } from '../pages/monitor/SystemMonitorPage'
-import { PaperTradingPage } from '../pages/paper/PaperTradingPage'
-import { AgentPage } from '../pages/agent/AgentPage'
-import { FactorLibraryPage } from '../pages/factors/FactorLibraryPage'
-import { StrategiesPage } from '../pages/strategies/StrategiesPage'
 import { useAuthStore } from '../stores/authStore'
+
+const HealthPage = lazy(() => import('../pages/HealthPage').then(m => ({ default: m.HealthPage })))
+const LoginPage = lazy(() => import('../pages/LoginPage').then(m => ({ default: m.LoginPage })))
+const RuntimePage = lazy(() => import('../pages/RuntimePage').then(m => ({ default: m.RuntimePage })))
+const NotFoundPage = lazy(() => import('../pages/NotFoundPage').then(m => ({ default: m.NotFoundPage })))
+const RankingPage = lazy(() => import('../pages/dashboard/RankingPage').then(m => ({ default: m.RankingPage })))
+const StockDetailPage = lazy(() => import('../pages/dashboard/StockDetailPage').then(m => ({ default: m.StockDetailPage })))
+const ModelMetricsPage = lazy(() => import('../pages/dashboard/ModelMetricsPage').then(m => ({ default: m.ModelMetricsPage })))
+const ModelSearchPage = lazy(() => import('../pages/dashboard/ModelSearchPage').then(m => ({ default: m.ModelSearchPage })))
+const BacktestPage = lazy(() => import('../pages/dashboard/BacktestPage').then(m => ({ default: m.BacktestPage })))
+const NewsPage = lazy(() => import('../pages/dashboard/NewsPage').then(m => ({ default: m.NewsPage })))
+const SettingsPage = lazy(() => import('../pages/dashboard/SettingsPage').then(m => ({ default: m.SettingsPage })))
+const SystemMonitorPage = lazy(() => import('../pages/monitor/SystemMonitorPage').then(m => ({ default: m.SystemMonitorPage })))
+const PaperTradingPage = lazy(() => import('../pages/paper/PaperTradingPage').then(m => ({ default: m.PaperTradingPage })))
+const AgentPage = lazy(() => import('../pages/agent/AgentPage').then(m => ({ default: m.AgentPage })))
+const FactorLibraryPage = lazy(() => import('../pages/factors/FactorLibraryPage').then(m => ({ default: m.FactorLibraryPage })))
+const StrategiesPage = lazy(() => import('../pages/strategies/StrategiesPage').then(m => ({ default: m.StrategiesPage })))
 
 function RequireAuth() {
   const status = useAuthStore((state) => state.status)

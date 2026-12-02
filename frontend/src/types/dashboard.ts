@@ -71,6 +71,12 @@ export interface RankingPageData extends TablePayload<RankingRecord> {
   target_validation?: TargetValidation | null
 }
 
+export interface RankingOverview {
+  points: Pick<RankingRecord, 'code' | 'model_score'>[]
+  top15_statistics?: Top15Statistics | null
+  target_validation?: TargetValidation | null
+}
+
 export interface TargetValidation {
   valid_test_days?: number
   test_start_date?: string

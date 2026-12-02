@@ -276,8 +276,27 @@ def test_stats_use_all_strategies_and_curves_are_bounded():
         assert len(listing['records']) == 1 and listing['total'] == listing['stats']['total'] == 3
         assert listing['stats']['avg_annual_return'] == pytest.approx(.1)
         assert listing['stats']['avg_sharpe'] == 1
-        curve = listing['records'][0]['latest_report']['equity']
-        assert len(curve) <= 101 and curve[0]['date'] == 'day-0' and curve[-1]['date'] == 'day-1299'
+        card = listing['records'][0]
+        # 1,300 points use stride 14, retaining the last point off that stride.
+        assert card['latest_report']['equity'] == value['equity'][::14] + [value['equity'][-1]]
+        assert StrategyService.detail(card['strategy_id'])['latest_report'] == card['latest_report']
+
+
+@pytest.mark.parametrize('curve_fields', [{}, {'equity': None}, {'equity': []},
+                                         {'equity': [{'date': 'day-0', 'nav': 10000}]}])
+def test_strategy_card_supports_short_or_missing_equity(curve_fields):
+    from psycopg.types.json import Jsonb
+    with user_scope(USERS[0]):
+        run, strategy = saved_source()
+        # Seed an already linked historical row; new saves require a valid curve.
+        with get_connection() as conn:
+            conn.execute(sql.SQL("UPDATE {} SET report=(report-'equity') || %s WHERE run_id=%s")
+                         .format(strategy_store.table('backtest_run')), (Jsonb(curve_fields), run))
+            conn.commit()
+        card = StrategyService.list()['records'][0]
+        assert card['latest_report']['equity'] == (curve_fields.get('equity') or [])
+        assert card['latest_report'] == StrategyService.detail(strategy['strategy_id'])['latest_report']
+        assert 'trades' not in card['latest_report']
 
 
 def test_concurrent_same_request_saves_one_strategy():

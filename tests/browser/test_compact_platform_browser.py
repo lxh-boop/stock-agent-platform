@@ -1,7 +1,7 @@
 """Compact read-only pages use real React with offline API fixtures."""
 import os
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 import pytest
 
 pytestmark = pytest.mark.skipif(not os.getenv('BACKTEST_BROWSER_URL'), reason='preview not requested')
@@ -10,12 +10,12 @@ pytestmark = pytest.mark.skipif(not os.getenv('BACKTEST_BROWSER_URL'), reason='p
 def test_compact_dashboard_models_news_settings_and_mobile():
     from playwright.sync_api import sync_playwright, expect
     ranks = [{'code':str(600000+i), 'name':f'测试股票{i}', 'rank':i+1, 'model_score':.98-i*.01,
-              'member_1_rank_pct':.95, 'member_2_rank_pct':.96, 'date':'2026-11-27', 'prediction_date':'2026-11-30'} for i in range(15)]
+              'member_1_rank_pct':.95, 'member_2_rank_pct':.96, 'date':'2026-11-27', 'prediction_date':'2026-11-30'} for i in range(55)]
     table = {'records':[{'name':'model-1','score':.045}], 'total':1}
     data = {
-        '/api/v1/web/dashboard/summary': {'ranking':{'available':True,'total':15}, 'model':{'backend':'ensemble'},
+        '/api/v1/web/dashboard/summary': {'ranking':{'available':True,'total':len(ranks)}, 'model':{'backend':'ensemble'},
             'news':{'available':True,'total':3},'backtest':{'available':True,'metrics':{}},'feature_flags':{}},
-        '/api/v1/web/dashboard/rankings': {'records':ranks,'total':15},
+        '/api/v1/web/dashboard/rankings/overview': {'points':[{k:r[k] for k in ('code','model_score')} for r in ranks[:50]]},
         '/api/v1/web/dashboard/data-freshness': [
             {'key':'raw_data','label':'行情日表','kind':'trade_date','status':'ready','trade_date':'2026-11-27','expected_date':'2026-11-27'},
             {'key':'feature_data','label':'Alpha158 因子','kind':'trade_date','status':'missing','trade_date':None,'expected_date':'2026-11-27'},
@@ -38,14 +38,25 @@ def test_compact_dashboard_models_news_settings_and_mobile():
         '/api/v1/web/monitor/alerts': {'records':[],'total':0},
     })
     errors, writes = [], []
+    summary_requests = []
+    table_requests = []
     def reply(route):
         request = route.request
         path = urlparse(request.url).path
         if request.method not in ('GET','HEAD'): writes.append(path)
         if path == '/api/v1/auth/me':
             route.fulfill(json={'user':{'user_id':'layout-user','display_name':'布局测试','role':'user'}}); return
+        if path == '/api/v1/web/dashboard/summary' and not summary_requests:
+            summary_requests.append(route)
+            return
         if path == '/api/v1/health': value={'status':'ok','version':'test','deployment_mode':'test'}
         elif path == '/api/v1/tasks': value=[]
+        elif path == '/api/v1/web/dashboard/rankings':
+            query = parse_qs(urlparse(request.url).query)
+            offset, limit = int(query['offset'][0]), int(query['limit'][0])
+            if query.get('view') == ['table']:
+                table_requests.append((offset, limit))
+            value = {'records':ranks[offset:offset+limit], 'total':len(ranks)}
         elif path in data: value=data[path]
         else:
             route.fulfill(status=404,json={'detail':'offline fixture'}); return
@@ -64,6 +75,13 @@ def test_compact_dashboard_models_news_settings_and_mobile():
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             if route == '/dashboard':
                 expect(page.locator('.dashboard-primary')).to_contain_text('测试股票14')
+                assert table_requests == [(0,20)]
+                # The ranking is already usable with the summary response still pending.
+                summary_requests[0].fulfill(json={'success':True, 'data':data['/api/v1/web/dashboard/summary'], 'request_id':'layout-test'})
+                page.locator('.ant-pagination-item-2').click()
+                expect(page.locator('.dashboard-primary tr[data-row-key]').first).to_contain_text('测试股票20')
+                assert table_requests[-1] == (20,20)
+                expect(page.locator('.chart-range')).to_contain_text('600049')
                 for text in ('应到交易日 2026-11-27', '行情日表', 'Alpha158 因子', '暂无数据', '榜单信号', '2026-09-22', '数据滞后'):
                     expect(page.locator('.dashboard-secondary')).to_contain_text(text)
                 page.screenshot(path='browser-results/compact-ranking.png')

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from typing import Literal
 
 from fastapi import APIRouter, Query
 from application.web_read_service import web_read_service
@@ -13,8 +14,15 @@ def summary() -> OperationResponse:
     return web_call(lambda: present_summary(web_read_service.dashboard_summary()))
 
 @router.get("/rankings", response_model=OperationResponse)
-def rankings(offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500)) -> OperationResponse:
+def rankings(offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
+             view: Literal["full", "table"] = "full") -> OperationResponse:
+    if view == "table":
+        return web_call(lambda: present_ranking_page(web_read_service.ranking_table(offset=offset, limit=limit)))
     return web_call(lambda: present_ranking_page(web_read_service.ranking_page(offset=offset, limit=limit)))
+
+@router.get("/rankings/overview", response_model=OperationResponse)
+def ranking_overview() -> OperationResponse:
+    return web_call(lambda: present_summary(web_read_service.ranking_overview()))
 
 @router.get("/model-status", response_model=OperationResponse)
 def model_status() -> OperationResponse:

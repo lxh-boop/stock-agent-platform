@@ -65,6 +65,12 @@ _RANKING_INT_FIELDS = {
 }
 _RANKING_BOOL_FIELDS = {"top15_up_signal", "calibrated", "up_prob_calibrated_available"}
 
+# Keep the published model/date scope used by list_latest_predictions. Tie-breakers
+# keep adjacent HTTP pages disjoint even when two stocks have the same rank.
+_LATEST_RANKING = """source_kind='ranking' AND lower(model_name) LIKE %s
+    AND trade_date=(SELECT MAX(trade_date) FROM model_prediction WHERE source_kind='ranking')"""
+_RANK_ORDER = "pred_rank NULLS LAST, pred_score DESC, stock_code, prediction_id"
+
 
 def _normalize_payload_types(payload: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(payload)
@@ -231,6 +237,56 @@ class PredictionRepository:
             params.append(max(0, int(limit)))
         rows = self.store.fetch_all(sql, params)
         return [self._hydrate(row) for row in rows]
+
+    def latest_ranking_snapshot(self, model_name: str) -> dict[str, Any]:
+        rows = self.store.fetch_all(
+            f"""SELECT COUNT(*) OVER () AS total, trade_date, prediction_for_date,
+                       updated_at, created_at FROM model_prediction
+                WHERE {_LATEST_RANKING} ORDER BY {_RANK_ORDER} LIMIT 1""",
+            [f"%{model_name.lower()}%"],
+        )
+        return rows[0] if rows else {}
+
+    def latest_ranking_table(self, model_name: str, offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
+        # Return the total even when the requested page is past the end. Both
+        # reads see the same published snapshot during a daily ranking refresh.
+        rows = self.store.fetch_all(
+            f"""WITH matching AS NOT MATERIALIZED (
+                    SELECT * FROM model_prediction WHERE {_LATEST_RANKING}
+                )
+                SELECT page.*, totals.total FROM (SELECT COUNT(*) AS total FROM matching) totals
+                LEFT JOIN (SELECT * FROM matching ORDER BY {_RANK_ORDER} LIMIT %s OFFSET %s) page ON TRUE
+                ORDER BY {_RANK_ORDER}""",
+            [f"%{model_name.lower()}%", limit, offset],
+        )
+        return int(rows[0]["total"]), [self._hydrate(row) for row in rows if row["prediction_id"] is not None]
+
+    def latest_ranking_overview(self, model_name: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        # Historical group statistics are usually repeated on every prediction.
+        # Older snapshots may carry them on just one record outside the top 50.
+        rows = self.store.fetch_all(
+            f"""WITH matching AS NOT MATERIALIZED (
+                    SELECT * FROM model_prediction WHERE {_LATEST_RANKING}
+                )
+                SELECT ARRAY(SELECT row_to_json(points) FROM (
+                    SELECT stock_code, pred_score, payload_json FROM matching
+                    ORDER BY {_RANK_ORDER} LIMIT 50
+                ) points) AS points,
+                    (SELECT payload_json FROM matching
+                     WHERE payload_json ~ '"top15_daily_average_up_rate"[[:space:]]*:[[:space:]]*"?-?[0-9]'
+                     ORDER BY {_RANK_ORDER} LIMIT 1) AS statistics""",
+            [f"%{model_name.lower()}%"],
+        )[0]
+        points = []
+        for row in rows["points"]:
+            payload = json_loads(row["payload_json"], default={})
+            # Preserve the chart's model_score -> pred_score -> legacy alias priority.
+            candidates = (payload.get("model_score"), row["pred_score"], payload.get("raw_score"),
+                          payload.get("prediction_score"), payload.get("pred_5d_ret"))
+            score = next((n for item in candidates if (n := _float_or_none(item)) is not None), None)
+            if score is not None:
+                points.append({"code": _code(row["stock_code"]), "model_score": score})
+        return points, json_loads(rows["statistics"], default={})
 
     def list_predictions(
         self,
