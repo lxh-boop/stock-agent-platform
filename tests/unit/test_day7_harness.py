@@ -6,6 +6,41 @@ from agent_graph.runtime.context_builder import history_text
 from agent_graph.tools.artifact_tools import page_result
 
 
+def test_sequential_rank_pages_offer_compact_lookup_only_for_that_artifact():
+    tools = [SimpleNamespace(name=n) for n in
+             ("read_artifact", "internal_ranking_get_latest", "internal_ranking_lookup", "search_tools")]
+    messages = [HumanMessage(content="查询榜单")]
+
+    def add(name, args, content):
+        ident = str(len(messages))
+        messages.extend([AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": ident}]),
+                         ToolMessage(content=content, name=name, tool_call_id=ident)])
+
+    def offered():
+        return {t.name for t in selected_for_messages(messages, tools, 8)}
+
+    add("internal_ranking_get_latest", {}, '{"data":{"artifact_id":"r"}}')
+    add("read_artifact", {"artifact_id":"r", "field":"records", "offset":0}, "{}")
+    assert "read_artifact" in offered()
+    add("read_artifact", {"artifact_id":"r", "field":"records", "offset":5}, "{}")
+    assert "read_artifact" not in offered() and "internal_ranking_lookup" in offered()
+    add("internal_ranking_lookup", {"trade_date":"2026-11-20"}, "{}")
+    assert "read_artifact" in offered()
+    for offset in (0,5):
+        add("read_artifact", {"artifact_id":"portfolio", "field":"records", "offset":offset}, "{}")
+    assert "read_artifact" in offered()
+
+
+def test_graph_step_reserve_leaves_model_a_final_answer_before_the_limit():
+    middleware = HarnessMiddleware({})
+    tools = [SimpleNamespace(name="internal_ranking_lookup")]
+    messages = [HumanMessage(content="比较两只股票的名次")]
+    for remaining, expected in ((30, tools), (10, [])):
+        request = SimpleNamespace(state={"remaining_steps": remaining, "messages": messages},
+                                  tools=tools, override=lambda **values: values)
+        assert middleware.wrap_model_call(request, lambda overridden: overridden)["tools"] == expected
+
+
 def test_discovery_really_expands_next_model_tools():
     tools = [SimpleNamespace(name=n, description=n) for n in
              ("internal_portfolio_get_state", "evidence_search_news", "run_strategy_backtest", "search_tools", "read_artifact")]

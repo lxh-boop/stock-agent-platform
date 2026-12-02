@@ -29,8 +29,6 @@ from agent_graph.tools.external_mcp import build_research_docs_tools
 from agent_graph.tools.main_tools import build_main_capability_tools, build_read_tools
 from agent_graph.tools.runtime import AgentResources
 
-_MAIN_RECURSION_LIMIT = 48
-
 # Write tools gated by the official human-in-the-loop middleware (per-call
 # interrupt; resume with {"type": "approve" | "reject", "message": str}).
 GATED_WRITE_TOOLS = (

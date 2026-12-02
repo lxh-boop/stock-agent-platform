@@ -20,6 +20,7 @@ from core.llm.runtime_settings import LLMRuntimeSettings, resolve_active_llm_set
 
 from agent_graph.graph import build_agent_graph, build_initial_messages
 from agent_graph.runtime.context_builder import load_history
+from agent_graph.runtime.harness import GRAPH_STEP_LIMIT, HARNESS_VERSION
 from agent_graph.messages_utils import summarize_messages
 from agent_graph.llm import build_chat_model
 from agent_graph.memory import open_checkpointer
@@ -210,7 +211,7 @@ def run_langgraph_agent_request(
         enabled = os.getenv("STOCK_AGENT_DAY7_ENABLED", "1") != "0"
         resources.context["_harness_enabled"] = enabled
         resources.context["_tracer"] = tracer
-        tracer.recorder.merge_metadata({"harness_version": 1 if enabled else 0})
+        tracer.recorder.merge_metadata({"harness_version": HARNESS_VERSION if enabled else 0})
         if enabled:
             try:
                 history = load_history(tracer.recorder.repo, user_id=user_id, session_id=session_id, query=raw_query)
@@ -227,7 +228,7 @@ def run_langgraph_agent_request(
         config = {
             "configurable": {"thread_id": thread_id_for_run(user_id, session_id, run_id),
                              "user_id": user_id, "run_id": run_id},
-            "recursion_limit": 96,
+            "recursion_limit": GRAPH_STEP_LIMIT,
         }
         tracer.planning()
         tracer.running()
@@ -304,7 +305,9 @@ def resume_langgraph_agent(
         # Resume the graph topology that originally created this approval.
         # Older pending approvals must not be rebuilt with new middleware nodes.
         if isinstance(resources.context, dict):
-            resources.context["_harness_enabled"] = tracer.recorder._run_metadata.get("harness_version") == 1
+            version = tracer.recorder._run_metadata.get("harness_version")
+            resources.context["_harness_version"] = version
+            resources.context["_harness_enabled"] = version in (1, HARNESS_VERSION)
             resources.context["_tracer"] = tracer
         with open_checkpointer() as checkpointer:
             if checkpointer is None:
@@ -312,7 +315,7 @@ def resume_langgraph_agent(
             graph = build_agent_graph(chat_model, resources, run_meta, checkpointer=checkpointer)
             config = {
                 "configurable": {"thread_id": approval["thread_id"], "user_id": user_id, "run_id": run_id},
-                "recursion_limit": 96,
+                "recursion_limit": GRAPH_STEP_LIMIT,
             }
             snapshot = graph.get_state(config)
             values = dict(snapshot.values or {})

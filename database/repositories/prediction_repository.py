@@ -305,6 +305,73 @@ class PredictionRepository:
         rows = self.store.list("model_prediction", filters=filters, order_by="pred_rank", limit=limit)
         return [self._hydrate(row) for row in rows]
 
+    def lookup_ranking(
+        self,
+        *,
+        trade_date: str | None,
+        prediction_for_date: str | None,
+        model_name: str | None,
+        model_version: str | None,
+        securities: list[str],
+        rank_from: int | None,
+        rank_to: int | None,
+        code_prefix: str | None,
+    ) -> dict[str, Any]:
+        """Select compact rows and their snapshot identity in one PostgreSQL read."""
+        where = ["source_kind = 'ranking'"]
+        params: list[Any] = []
+        version = "COALESCE(NULLIF(payload_json, '')::jsonb ->> 'model_version', '')"
+        for column, value in (
+            ("trade_date", trade_date), ("prediction_for_date", prediction_for_date),
+            ("model_name", model_name), (version, model_version),
+        ):
+            if value is not None:
+                where.append(f"{column} = %s")
+                params.append(value)
+        if trade_date is None and prediction_for_date is None:
+            where.append("trade_date = (SELECT MAX(trade_date) FROM model_prediction WHERE source_kind = 'ranking')")
+
+        requested = ["(SELECT COUNT(*) FROM snapshots) = 1"]
+        if securities:
+            requested.append("(stock_code = ANY(%s) OR stock_name = ANY(%s))")
+            params.extend([securities, securities])
+        if rank_from is not None:
+            requested.append("pred_rank BETWEEN %s AND %s")
+            params.extend([rank_from, rank_to])
+        if code_prefix:
+            requested.append("stock_code LIKE %s")
+            params.append(code_prefix + "%")
+
+        # Never merge snapshots that happen to share a signal date or an ordinal rank.
+        # If the metadata selection is ambiguous the agent receives choices and no rows.
+        sql = f"""
+            WITH dated AS (
+                SELECT trade_date, prediction_for_date, model_name, {version} AS model_version,
+                       prediction_id, stock_code, stock_name, pred_rank, pred_score
+                FROM model_prediction WHERE {' AND '.join(where)}
+            ), snapshots AS (
+                SELECT trade_date, prediction_for_date, model_name, model_version, COUNT(*) AS universe_size
+                FROM dated GROUP BY trade_date, prediction_for_date, model_name, model_version
+            ), requested_rows AS (
+                SELECT prediction_id, stock_code, stock_name, pred_rank AS rank, pred_score AS score
+                FROM dated WHERE {' AND '.join(requested)}
+                ORDER BY pred_rank NULLS LAST, stock_code LIMIT 51
+            )
+            SELECT (SELECT COUNT(*) FROM snapshots) AS snapshot_count,
+                   (SELECT json_agg(s) FROM (SELECT * FROM snapshots ORDER BY trade_date DESC,
+                        prediction_for_date, model_name, model_version LIMIT 10) s) AS snapshots,
+                   (SELECT json_agg(r ORDER BY rank NULLS LAST, stock_code) FROM requested_rows r) AS records
+        """
+        return self.store.fetch_all(sql, params)[0]
+
+    def ranking_date_range(self) -> dict[str, Any]:
+        return self.store.fetch_all(
+            """SELECT MIN(trade_date) AS first_signal_date, MAX(trade_date) AS latest_signal_date,
+                      MIN(NULLIF(prediction_for_date, '')) AS first_prediction_date,
+                      MAX(NULLIF(prediction_for_date, '')) AS latest_prediction_date
+               FROM model_prediction WHERE source_kind='ranking'"""
+        )[0]
+
     def update_prediction(self, prediction_id: str, changes: dict[str, Any]) -> int:
         return self.store.update("model_prediction", {"prediction_id": prediction_id}, changes)
 
