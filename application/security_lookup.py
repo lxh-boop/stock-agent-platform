@@ -58,11 +58,24 @@ def _issuer_chunk(row: dict, security: dict, cutoff: str, since: str | None) -> 
     return bool(row.get("is_announcement")) or any(n in title for n in names)
 
 
-def _evidence(chunk: RagChunk) -> dict:
-    return {"chunk_id": chunk.chunk_id, "news_id": chunk.news_id, "title": chunk.title,
+def _evidence(chunk: RagChunk, *, overview: bool = False) -> dict:
+    result = {"chunk_id": chunk.chunk_id, "news_id": chunk.news_id, "title": chunk.title,
             "published_at": chunk.publish_time, "trade_date": chunk.trade_date, "source": chunk.source, "content_level": chunk.content_level,
             "url": chunk.url if chunk.url.startswith(("https://", "http://")) else "",
             "excerpt": chunk.chunk_text[:850], "excerpt_truncated": len(chunk.chunk_text) > 850}
+    if not overview:
+        return result
+    # The notice feed sometimes labels a title plus the distributor's legal
+    # footer as full_text. Only the text actually delivered can support a claim.
+    text = re.split(r"(?:数据来源|文章来源|郑重声明|免责声明)\s*[:：]", result["excerpt"], maxsplit=1)[0].strip()
+    title = re.sub(r"[\W_]+", "", chunk.title).casefold()
+    content = re.sub(r"[\W_]+", "", text).casefold()
+    if chunk.content_level == "title_only" or not content or content in title or (title and not content.replace(title, "")):
+        result.update(content_level="title_only", citation_scope="title_and_date",
+                      excerpt="", excerpt_truncated=False)
+    else:
+        result.update(content_level="excerpt", citation_scope="quoted_excerpt", excerpt=text)
+    return result
 
 
 def search_announcements(security: str, query: str = "", as_of: str | None = None,
@@ -82,7 +95,8 @@ def search_announcements(security: str, query: str = "", as_of: str | None = Non
     return _announcements_for_issuer(issuer, cutoff, since, query, limit)
 
 
-def _announcements_for_issuer(issuer: dict, cutoff: str, since: str | None, query: str, limit: int) -> dict:
+def _announcements_for_issuer(issuer: dict, cutoff: str, since: str | None, query: str, limit: int,
+                              *, overview: bool = False) -> dict:
     # Bound memory on heavily covered issuers; callers can narrow the interval
     # when the coverage marker is set. Keep search strictly within that interval.
     scan_limit = 600
@@ -108,9 +122,21 @@ def _announcements_for_issuer(issuer: dict, cutoff: str, since: str | None, quer
     else:
         disclosures = [c for c in chunks if c.is_announcement][:limit]
         supporting = [c for c in chunks if not c.is_announcement][:limit]
-    return {"status": "evidence_found" if disclosures or supporting else "no_evidence",
+    guidance = {}
+    if overview:
+        # The general overview cites one source class at a time. Keep broader
+        # search available for a user who explicitly requests a media review.
+        supporting = [] if disclosures else [c for c in chunks if not c.is_announcement and c.source.strip()][:1]
+        if disclosures:
+            guidance = {"source_mode": "issuer_disclosures", "citation_rule":
+                        "仅据各公告本条片段引用。title_and_date 只确认该标题及披露日期，没有正文可核实经营细节。"}
+        elif supporting:
+            guidance = {"source_mode": "media_only", "citation_rule":
+                        "本次只有媒体报道。逐条写明所列媒体及日期，经营说法须归于该报道，不能称为已查证的公司公告。"}
+    return {"status": "evidence_found" if disclosures or supporting else "no_evidence", **guidance,
             "security": issuer, "as_of": cutoff, "start_date": since, "scan_truncated": len(rows) > scan_limit,
-            "announcements": [_evidence(c) for c in disclosures], "related_reports": [_evidence(c) for c in supporting]}
+            "announcements": [_evidence(c, overview=overview) for c in disclosures],
+            "related_reports": [_evidence(c, overview=overview) for c in supporting]}
 
 
 def stock_research_brief(security: str, as_of: str | None = None) -> dict:
@@ -124,7 +150,7 @@ def stock_research_brief(security: str, as_of: str | None = None) -> dict:
     except (DatabaseError, OSError, RuntimeError):
         ranking = {"status": "unavailable", "message": "评分数据源暂时不可用"}
     try:
-        evidence = _announcements_for_issuer(issuer, cutoff, None, "", 2)
+        evidence = _announcements_for_issuer(issuer, cutoff, None, "", 2, overview=True)
     except (DatabaseError, OSError, RuntimeError):
         evidence = {"status": "unavailable", "message": "公告资料库暂时不可用",
                     "announcements": [], "related_reports": []}
