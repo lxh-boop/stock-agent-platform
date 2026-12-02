@@ -235,7 +235,9 @@ class WebReadApplicationService:
                    "historical_rank_bucket_up_rate", "close", "date", "prediction_date", "ohlc_available"]
         records = []
         if rows:
-            data = self._attach_signal_date_ohlc(pd.DataFrame(rows, columns=columns))
+            frame = pd.DataFrame(rows, columns=columns)
+            frame["code"] = frame["code"].astype(str).str.zfill(6)
+            data = self._attach_signal_date_ohlc(frame)
             records = data[columns]
         return {"records": records, "total": total, "offset": offset, "limit": limit}
 

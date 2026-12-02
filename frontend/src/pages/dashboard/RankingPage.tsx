@@ -8,6 +8,7 @@ import { RankingScoreChart } from '../../components/dashboard/RankingScoreChart'
 import { RankingTable } from '../../components/dashboard/RankingTable'
 import { EmptyState } from '../../components/common/EmptyState'
 import { PageHeader } from '../../components/common/PageHeader'
+import { useAuthStore } from '../../stores/authStore'
 import type { FreshnessItem } from '../../types/dashboard'
 
 const dateStatus: Record<string, [string, string]> = {
@@ -34,14 +35,19 @@ function MarketDates({ items }: { items: FreshnessItem[] }) {
 }
 
 export function RankingPage() {
+  const owner = useAuthStore(state => state.user?.user_id)
+  return owner ? <AccountRanking key={owner} owner={owner}/> : null
+}
+
+function AccountRanking({ owner }: { owner: string }) {
   const navigate = useNavigate()
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
-  const summary = useQuery({ queryKey: ['web','dashboard','summary'], queryFn: dashboardApi.summary })
-  const rankings = useQuery({ queryKey: ['web','dashboard','rankings','table',page,pageSize],
+  const summary = useQuery({ queryKey: ['web','dashboard',owner,'summary'], queryFn: dashboardApi.summary })
+  const rankings = useQuery({ queryKey: ['web','dashboard',owner,'rankings','table',page,pageSize],
     queryFn: () => dashboardApi.rankingTable((page - 1) * pageSize, pageSize), placeholderData: keepPreviousData })
-  const overview = useQuery({ queryKey: ['web','dashboard','rankings','overview'], queryFn: dashboardApi.rankingOverview })
-  const freshness = useQuery({ queryKey: ['web','dashboard','freshness'], queryFn: dashboardApi.dataFreshness })
+  const overview = useQuery({ queryKey: ['web','dashboard',owner,'rankings','overview'], queryFn: dashboardApi.rankingOverview })
+  const freshness = useQuery({ queryKey: ['web','dashboard',owner,'freshness'], queryFn: dashboardApi.dataFreshness })
   const total = rankings.data?.total
   useEffect(() => {
     if (total !== undefined && !rankings.isPlaceholderData) setPage(current => Math.min(current, Math.max(1, Math.ceil(total / pageSize))))

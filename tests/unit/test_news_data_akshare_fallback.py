@@ -23,6 +23,21 @@ STOCK_NAME = "\u5e73\u5b89\u94f6\u884c"
 EASTMONEY = "\u4e1c\u65b9\u8d22\u5bcc"
 
 
+def test_event_count_matches_feed_and_reloads_updated_caches(monkeypatch, tmp_path):
+    import news_data
+
+    news, announcements = tmp_path / "news.csv", tmp_path / "ann.csv"
+    monkeypatch.setattr(news_data, "NEWS_CACHE_PATH", str(news))
+    monkeypatch.setattr(news_data, "ANNOUNCEMENT_CACHE_PATH", str(announcements))
+    news.write_text("date,code,title,content\n2026-11-10,000001,A,detail\ninvalid,000001,B,x\n", encoding="utf8")
+    announcements.write_text("发布日期,股票代码,标题\n2026-11-10,600002,B\n2026-11-10,000001,A\n", encoding="utf8")
+    assert news_data.count_cached_events() == len(news_data.load_event_cache())
+    before = news_data.count_cached_events()
+    with news.open("a", encoding="utf8") as f:
+        f.write("2026-11-11,000001,C,more\n")
+    assert news_data.count_cached_events() == before + 1 == len(news_data.load_event_cache())
+
+
 def test_normalize_event_records_supports_akshare_chinese_columns() -> None:
     raw = pd.DataFrame(
         [

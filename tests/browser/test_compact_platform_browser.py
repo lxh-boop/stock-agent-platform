@@ -102,3 +102,55 @@ def test_compact_dashboard_models_news_settings_and_mobile():
         assert not writes, writes
         assert not errors, errors
         browser.close()
+
+
+def test_dashboard_switch_account_does_not_show_previous_cache():
+    from playwright.sync_api import sync_playwright, expect
+
+    owner = "sample_a"
+    pending = []
+
+    def reply(route):
+        nonlocal owner
+        path = urlparse(route.request.url).path
+        if path == '/api/v1/auth/logout':
+            owner = ''
+            return route.fulfill(json={})
+        if path in ('/api/v1/auth/me', '/api/v1/auth/login'):
+            if path.endswith('login'):
+                owner = route.request.post_data_json['username']
+            return route.fulfill(json={'user':{'user_id':owner,'display_name':owner,'role':'user'}})
+        if path.endswith('/summary'):
+            value = {'ranking':{'total':1,'available':True},'model':{'backend':owner+'-model'},
+                     'news':{'total':0,'available':False},'backtest':{'available':False,'metrics':{}},'feature_flags':{}}
+        elif path.endswith('/rankings'):
+            if owner == 'sample_b':
+                pending.append(route)
+                return
+            value = {'records':[{'code':'000001','rank':1,'name':'第一账号记录'}],'total':1}
+        elif path.endswith('/overview'):
+            value = {'points':[]}
+        else:
+            value = []
+        route.fulfill(json={'success':True,'data':value,'request_id':'account-test'})
+
+    with sync_playwright() as pw:
+        binary = os.getenv('CHROMIUM_EXECUTABLE')
+        browser = pw.chromium.launch(headless=True, **({'executable_path':binary} if binary else {}))
+        page = browser.new_page()
+        page.route('**/api/v1/**', reply)
+        page.goto(os.environ['BACKTEST_BROWSER_URL']+'/dashboard')
+        expect(page.get_by_text('第一账号记录')).to_be_visible()
+        expect(page.get_by_text('sample_a-model')).to_be_visible()
+        page.get_by_test_id('user-menu').click()
+        page.get_by_text('退出登录').click()
+        page.get_by_placeholder('用户名', exact=True).fill('sample_b')
+        page.get_by_placeholder('密码', exact=True).fill('fixture-password')
+        with page.expect_request(lambda req: '/dashboard/rankings?' in req.url):
+            page.locator('button[type=submit]:visible').click()
+        expect(page.get_by_text('sample_b-model')).to_be_visible()
+        expect(page.get_by_text('第一账号记录')).to_have_count(0)
+        expect(page.get_by_text('sample_a-model')).to_have_count(0)
+        pending[0].fulfill(json={'success':True,'data':{'records':[],'total':0},'request_id':'empty'})
+        expect(page.get_by_text('最新预测排名 · 0 条')).to_be_visible()
+        browser.close()
