@@ -11,15 +11,20 @@ import json
 import os
 import re
 from time import perf_counter
-from typing import Any
+from typing import Annotated, Any
 
-from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware, ToolCallLimitMiddleware
+from langchain.agents.middleware import AgentMiddleware, AgentState, ModelCallLimitMiddleware, ToolCallLimitMiddleware
+from langchain.agents.middleware.types import PrivateStateAttr
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 from langgraph.errors import GraphBubbleUp
+from langgraph.managed.is_last_step import RemainingStepsManager
 from pydantic import BaseModel, Field
 
 GROUPS = (
+    (("公告", "披露", "受理", "发行事项", "注册进展", "交易进展"), ("search_stock_announcements", "resolve_stock_security")),
+    (("榜", "名次", "名次差", "排名", "排第", "前十", "前两名", "模型分", "并列", "信号日期"), ("internal_ranking_lookup",)),
+    (("简称", "证券代码不确定", "哪家公司"), ("resolve_stock_security",)),
     (("持仓", "仓位", "组合", "账户", "资金", "余额", "风险", "portfolio", "position", "cash", "risk"),
      ("portfolio", "account", "risk_analyzer", "profile", "preview_", "confirm_pending")),
     (("新闻", "公告", "舆情", "证据", "rag", "news", "公告", "研报"),
@@ -128,14 +133,50 @@ def selected_for_messages(messages: list[Any], tools: list[Any], limit: int) -> 
         chosen = [t.name for t in tools if any(s in t.name for s in
                   ("entity_resolve", "portfolio_get_state", "ranking_get_latest", "backtest_catalog"))]
     allowed = set(chosen[:limit]) | ALWAYS
+    if "internal_ranking_lookup" in names and _scanning_rank_pages(messages):
+        allowed -= {"read_artifact", "internal_ranking_get_latest"}
+        allowed.add("internal_ranking_lookup")
     return [t for t in tools if t.name in allowed]
+
+
+def _scanning_rank_pages(messages: list[Any]) -> bool:
+    """After two consecutive broad reads of the same ranking, offer the indexed lookup."""
+    calls = {}
+    rank_artifacts = set()
+    recent_pages = []
+    for message in messages:
+        if isinstance(message, HumanMessage):
+            calls.clear()
+            rank_artifacts.clear()
+            recent_pages.clear()
+        elif isinstance(message, AIMessage):
+            calls.update((call["id"], call) for call in message.tool_calls)
+        elif isinstance(message, ToolMessage):
+            call = calls.get(message.tool_call_id, {})
+            name = call.get("name")
+            args = call.get("args") or {}
+            if name == "internal_ranking_get_latest":
+                data = message_payload(message).get("data") or {}
+                if isinstance(data, dict) and data.get("artifact_id"):
+                    rank_artifacts.add(data["artifact_id"])
+            artifact = args.get("artifact_id")
+            if name == "read_artifact" and isinstance(artifact, str) and artifact in rank_artifacts and args.get("field") == "records":
+                recent_pages.append(artifact)
+            else:
+                recent_pages.clear()
+    return len(recent_pages) >= 2 and recent_pages[-1] == recent_pages[-2]
 
 
 def _now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+class _BudgetState(AgentState):
+    remaining_steps: Annotated[int, PrivateStateAttr, RemainingStepsManager]
+
+
 class HarnessMiddleware(AgentMiddleware):
+    state_schema = _BudgetState
     def __init__(self, context: dict[str, Any], *, dynamic: bool = True, telemetry_only: bool = False):
         super().__init__()
         self.context = context
@@ -151,7 +192,11 @@ class HarnessMiddleware(AgentMiddleware):
         count = sum(len(m.tool_calls) for m in ai)
         # Reserve the final model call for a no-tools answer. The framework's
         # checkpoint-backed limits below remain the hard guard.
-        closing = not self.telemetry_only and (count >= self.tool_limit or len(ai) >= self.model_limit - 1)
+        # Leave room for the after-model and limit middleware to finish the graph.
+        closing = not self.telemetry_only and (
+            count >= self.tool_limit or len(ai) >= self.model_limit - 1
+            or request.state.get("remaining_steps", 96) <= 12
+        )
         tools = list(request.tools)
         if closing:
             tools = []

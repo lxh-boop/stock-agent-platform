@@ -280,6 +280,11 @@ def build_read_tools(registry: Any, context: dict[str, Any]) -> list[StructuredT
     from agent_graph.tools.research_notes_tools import build_research_notes_tools
     tools.extend(build_research_data_tools(context))
     tools.extend(build_research_notes_tools(context))
+    from agent_graph.tools.ranking_tools import build_ranking_tool
+    from agent_graph.tools.stock_announcement_tools import build_stock_announcement_tools
+
+    tools.append(build_ranking_tool(context))
+    tools.extend(build_stock_announcement_tools(context))
     return tools
 
 
