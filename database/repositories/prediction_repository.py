@@ -280,13 +280,16 @@ class PredictionRepository:
         points = []
         for row in rows["points"]:
             payload = json_loads(row["payload_json"], default={})
+            if not isinstance(payload, dict):
+                payload = {}
             # Preserve the chart's model_score -> pred_score -> legacy alias priority.
             candidates = (payload.get("model_score"), row["pred_score"], payload.get("raw_score"),
                           payload.get("prediction_score"), payload.get("pred_5d_ret"))
             score = next((n for item in candidates if (n := _float_or_none(item)) is not None), None)
             if score is not None:
                 points.append({"code": _code(row["stock_code"]), "model_score": score})
-        return points, json_loads(rows["statistics"], default={})
+        statistics = json_loads(rows["statistics"], default={})
+        return points, statistics if isinstance(statistics, dict) else {}
 
     def list_predictions(
         self,
