@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import json
 import re
+from psycopg import Error as DatabaseError
 
 from application.research_data_service import normalize_security, parse_day
-from database.repositories.security_lookup_repository import announcement_chunks, security_candidates
+from database.repositories.security_lookup_repository import announcement_chunks, published_stock_ranking, security_candidates
 from rag.bm25_retriever import BM25Retriever
 from rag.decision_time import market_time, normalize_cutoff, published_before
 from rag.schemas import RagChunk
@@ -24,7 +25,9 @@ def resolve_security(mention: str, as_of: str | None = None) -> dict:
     # Only canonical names, full names and codes override substring suggestions.
     # A short alias that also points at another issuer's name needs clarification.
     choices = exact or rows
-    resolved = len(choices) == 1 and choices[0]["priority"] <= 1
+    # A weak alias cannot disambiguate the issuer while an identity source is down.
+    resolved = len(choices) == 1 and (choices[0]["priority"] == 0 or (
+        choices[0]["priority"] == 1 and not choices[0].get("partial_identity_sources")))
     candidates = [{k: row.get(k) for k in ("stock_code", "stock_name", "full_name", "source", "source_id", "source_time")}
                   for row in choices[:8]]
     return {"status": "resolved" if resolved else "ambiguous" if choices else "not_found",
@@ -58,6 +61,7 @@ def _issuer_chunk(row: dict, security: dict, cutoff: str, since: str | None) -> 
 def _evidence(chunk: RagChunk) -> dict:
     return {"chunk_id": chunk.chunk_id, "news_id": chunk.news_id, "title": chunk.title,
             "published_at": chunk.publish_time, "trade_date": chunk.trade_date, "source": chunk.source, "content_level": chunk.content_level,
+            "url": chunk.url if chunk.url.startswith(("https://", "http://")) else "",
             "excerpt": chunk.chunk_text[:850], "excerpt_truncated": len(chunk.chunk_text) > 850}
 
 
@@ -75,6 +79,10 @@ def search_announcements(security: str, query: str = "", as_of: str | None = Non
     if resolution["status"] != "resolved":
         return {**resolution, "announcements": [], "related_reports": []}
     issuer = resolution["candidates"][0]
+    return _announcements_for_issuer(issuer, cutoff, since, query, limit)
+
+
+def _announcements_for_issuer(issuer: dict, cutoff: str, since: str | None, query: str, limit: int) -> dict:
     # Bound memory on heavily covered issuers; callers can narrow the interval
     # when the coverage marker is set. Keep search strictly within that interval.
     scan_limit = 600
@@ -103,3 +111,27 @@ def search_announcements(security: str, query: str = "", as_of: str | None = Non
     return {"status": "evidence_found" if disclosures or supporting else "no_evidence",
             "security": issuer, "as_of": cutoff, "start_date": since, "scan_truncated": len(rows) > scan_limit,
             "announcements": [_evidence(c) for c in disclosures], "related_reports": [_evidence(c) for c in supporting]}
+
+
+def stock_research_brief(security: str, as_of: str | None = None) -> dict:
+    resolution = resolve_security(security, as_of)
+    if resolution["status"] != "resolved":
+        return resolution
+    issuer = resolution["candidates"][0]
+    cutoff = resolution["as_of"]
+    try:
+        ranking = published_stock_ranking(issuer["stock_code"], cutoff)
+    except (DatabaseError, OSError, RuntimeError):
+        ranking = {"status": "unavailable", "message": "评分数据源暂时不可用"}
+    try:
+        evidence = _announcements_for_issuer(issuer, cutoff, None, "", 2)
+    except (DatabaseError, OSError, RuntimeError):
+        evidence = {"status": "unavailable", "message": "公告资料库暂时不可用",
+                    "announcements": [], "related_reports": []}
+    if ranking["status"] == "ok" and evidence["announcements"]:
+        status = "ok"
+    elif ranking["status"] == "ok" or evidence["status"] == "evidence_found":
+        status = "partial"
+    else:
+        status = "no_data"
+    return {"status": status, "security": issuer, "as_of": cutoff, "ranking": ranking, "evidence": evidence}

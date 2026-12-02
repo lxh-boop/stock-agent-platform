@@ -294,7 +294,8 @@ def test_day7_enabled_discovery_binds_real_model_schema(monkeypatch):
 
 
 @pytest.mark.parametrize("decision", ["approve", "reject"])
-def test_day7_enabled_hitl_keeps_real_side_effect_gate(monkeypatch, decision):
+@pytest.mark.parametrize("version", [1, 2])
+def test_day7_enabled_hitl_keeps_real_side_effect_gate(monkeypatch, decision, version):
     from dataclasses import replace
     from agent_graph.toolbox.registry import ToolRegistry
 
@@ -305,17 +306,19 @@ def test_day7_enabled_hitl_keeps_real_side_effect_gate(monkeypatch, decision):
     monkeypatch.setattr(graph_module, "build_research_docs_tools", lambda warnings: [])
     monkeypatch.setenv("STOCK_AGENT_DYNAMIC_TOOLS", "0")
     resources = _resources(ToolRegistry([definition]))
-    resources.context["_harness_enabled"] = True
+    resources.context.update(_harness_enabled=True, _harness_version=version)
     model = _tool_loop_model([
         AIMessage(content="", tool_calls=[{"name": "database_write_portfolio_graph_context", "args": {}, "id": "w1"}]),
         AIMessage(content="审批已处理。"),
     ])
-    graph = graph_module.build_agent_graph(model, resources, {}, checkpointer=InMemorySaver())
+    saver = InMemorySaver()
+    graph = graph_module.build_agent_graph(model, resources, {}, checkpointer=saver)
     config = {"configurable": {"thread_id": "day7-hitl-" + decision}}
     result = graph.invoke(_day7_state("写入组合图谱"), config)
     assert result.get("__interrupt__") and not seen
     answers = {getattr(i, "id"): {"type": decision} for i in result["__interrupt__"]}
-    result = graph.invoke(Command(resume=answers), config)
+    resumed_graph = graph_module.build_agent_graph(model, resources, {}, checkpointer=saver)
+    result = resumed_graph.invoke(Command(resume=answers), config)
     assert summarize_messages(result["messages"])[0]
     assert len(seen) == int(decision == "approve")
 
@@ -344,3 +347,142 @@ def test_day7_enabled_parallel_calls_respect_run_budget(monkeypatch):
     graph = graph_module.build_agent_graph(model, resources, {}, checkpointer=InMemorySaver())
     graph.invoke(_day7_state("查新闻"), {"configurable": {"thread_id": "day7-budget"}})
     assert len(seen) == 1
+
+
+def test_eleven_model_calls_deliver_answer_through_normal_graph_exit(monkeypatch):
+    from unittest.mock import Mock
+    from langchain_core.tools import tool
+    from agent_graph.runtime.harness import GRAPH_STEP_LIMIT
+
+    executed = []
+
+    @tool
+    def lookup(row: int) -> str:
+        """Read one numbered row of the deterministic fixture."""
+        executed.append(row)
+        return str(row)
+
+    monkeypatch.setattr(graph_module, "build_read_tools", lambda *_: [lookup])
+    monkeypatch.setattr(graph_module, "build_research_docs_tools", lambda warnings: [])
+    monkeypatch.setenv("STOCK_AGENT_DYNAMIC_TOOLS", "0")
+    monkeypatch.setenv("STOCK_AGENT_MODEL_LIMIT", "20")
+    monkeypatch.setenv("STOCK_AGENT_TOOL_LIMIT", "30")
+    turns = []
+    for batch in ([0, 1], *([n] for n in range(2, 11))):
+        turns.append(AIMessage(content="", tool_calls=[
+            {"name": "lookup", "args": {"row": n}, "id": f"read-{n}"} for n in batch
+        ]))
+    turns.append(AIMessage(content="依据已取回的评分和公告作答。"))
+    resources = _resources()
+    tracer = Mock()
+    resources.context.update(_harness_enabled=True, _tracer=tracer)
+    saver = InMemorySaver()
+    graph = graph_module.build_agent_graph(_tool_loop_model(turns), resources, {}, checkpointer=saver)
+    config = {"configurable": {"thread_id": "eleven-model-turns"}, "recursion_limit": GRAPH_STEP_LIMIT}
+    result = graph.invoke(_day7_state("个股研究"), config)
+
+    answer, calls, _ = summarize_messages(result["messages"])
+    assert answer == turns[-1].content
+    assert tracer.record_model_call.call_count == len(calls) == 11
+    assert sorted(executed) == list(range(11))
+    steps = [entry.metadata["step"] for entry in saver.list(config)
+             if entry.config["configurable"]["checkpoint_ns"].startswith("agent:")]
+    assert 0 < max(steps) < GRAPH_STEP_LIMIT
+
+
+@pytest.mark.parametrize("complies", [True, False])
+def test_terminal_model_call_executes_no_tool(monkeypatch, complies):
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("STOCK_AGENT_MODEL_LIMIT", "1")
+    monkeypatch.setattr(graph_module, "build_research_docs_tools", lambda warnings: [])
+    resources = _resources()
+    tracer = Mock()
+    resources.context.update(_harness_enabled=True, _tracer=tracer)
+    message = AIMessage(content="现有证据不足。") if complies else AIMessage(
+        content="", tool_calls=[{"name": "analyze_factors", "args": {}, "id": "unsolicited-write"}],
+    )
+    model = _tool_loop_model([message])
+    graph = graph_module.build_agent_graph(model, resources, {}, checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "terminal-model-call"}}
+    if complies:
+        result = graph.invoke(_day7_state("分析因子"), config)
+        assert summarize_messages(result["messages"])[0] == message.content
+        assert not result.get("__interrupt__")
+    else:
+        with pytest.raises(RuntimeError, match="未能生成最终答复"):
+            graph.invoke(_day7_state("分析因子"), config)
+    assert tracer.record_model_call.call_count == 1
+    assert tracer.record_model_call.call_args.kwargs["offered"] == 0
+    tracer.record_live_tool.assert_not_called()
+
+
+def test_graph_budget_reserves_a_text_only_turn_even_if_more_reads_are_possible(monkeypatch):
+    from langchain_core.outputs import ChatGeneration, ChatResult
+    from langchain_core.tools import tool
+    from agent_graph.runtime.harness import GRAPH_STEP_LIMIT
+
+    reads = []
+    turns = []
+
+    @tool
+    def lookup() -> str:
+        """Read a deterministic fixture."""
+        reads.append(True)
+        return "read"
+
+    class RepeatWhileToolsAvailable(_ToolAwareFakeChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self.bind(can_read=any(t.name == "lookup" for t in tools))
+
+        def _generate(self, messages, **kwargs):
+            can_read = kwargs.get("can_read", False)
+            turns.append(can_read)
+            if can_read:
+                msg = AIMessage(content="", tool_calls=[{
+                    "name": "lookup", "args": {}, "id": f"read-{len(turns)}",
+                }])
+            else:
+                assert "最后一次模型调用" in messages[0].content
+                msg = AIMessage(content="现有证据有限。")
+            return ChatResult(generations=[ChatGeneration(message=msg)])
+
+    monkeypatch.setattr(graph_module, "build_read_tools", lambda *_: [lookup])
+    monkeypatch.setattr(graph_module, "build_research_docs_tools", lambda warnings: [])
+    monkeypatch.setenv("STOCK_AGENT_DYNAMIC_TOOLS", "0")
+    monkeypatch.setenv("STOCK_AGENT_MODEL_LIMIT", "80")
+    monkeypatch.setenv("STOCK_AGENT_TOOL_LIMIT", "100")
+    resources = _resources()
+    resources.context["_harness_enabled"] = True
+    saver = InMemorySaver()
+    graph = graph_module.build_agent_graph(RepeatWhileToolsAvailable(messages=iter([])),
+                                           resources, {}, checkpointer=saver)
+    config = {"configurable": {"thread_id": "graph-budget"}, "recursion_limit": GRAPH_STEP_LIMIT}
+    result = graph.invoke(_day7_state("研究股票"), config)
+    assert summarize_messages(result["messages"])[0] == "现有证据有限。"
+    assert 0 < len(reads) < 79
+    assert turns == [True] * len(reads) + [False]
+
+
+def test_overlapping_search_and_global_limits_account_for_each_tool_response_once(monkeypatch):
+    from langchain_core.messages import ToolMessage
+    from agent_graph.toolbox.registry import ToolRegistry
+
+    monkeypatch.setenv("STOCK_AGENT_SEARCH_LIMIT", "1")
+    monkeypatch.setenv("STOCK_AGENT_TOOL_LIMIT", "2")
+    monkeypatch.setattr(graph_module, "build_research_docs_tools", lambda warnings: [])
+    resources = _resources(ToolRegistry([_read_tool_definition("evidence.search_news", {})]))
+    resources.context["_harness_enabled"] = True
+    model = _tool_loop_model([
+        AIMessage(content="", tool_calls=[{"name": "search_tools", "args": {"query": "新闻"}, "id": "s1"}]),
+        AIMessage(content="", tool_calls=[
+            {"name": "evidence_search_news", "args": {}, "id": "news"},
+            {"name": "search_tools", "args": {"query": "公告"}, "id": "s2"},
+        ]),
+        AIMessage(content="已标明缺失的资料。"),
+    ])
+    graph = graph_module.build_agent_graph(model, resources, {}, checkpointer=InMemorySaver())
+    result = graph.invoke(_day7_state("查新闻"), {"configurable": {"thread_id": "overlapping-caps"}})
+    responses = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert sorted(m.tool_call_id for m in responses) == ["news", "s1", "s2"]
+    assert [m.tool_call_id for m in responses if m.status == "error"] == ["s2"]

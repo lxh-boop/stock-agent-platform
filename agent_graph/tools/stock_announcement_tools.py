@@ -6,7 +6,7 @@ import json
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, ConfigDict, Field
 
-from application.security_lookup import resolve_security, search_announcements
+from application.security_lookup import resolve_security, search_announcements, stock_research_brief
 from core.user_scope import current_owner, user_scope, validate_owner
 
 
@@ -44,7 +44,13 @@ def build_stock_announcement_tools(context):
     def announcements(**kwargs):
         return read(search_announcements, **kwargs)
 
+    def brief(security: str, as_of: str | None = None):
+        return read(stock_research_brief, security=security, as_of=as_of)
+
     return [
+        StructuredTool.from_function(brief, name="get_stock_research_brief", args_schema=SecurityArgs,
+            description="点名一只股票问怎么看、怎么样、表现如何或要求综合分析时首选。直接传用户给的公司名、简称或代码。"
+                        "一次查询同股最近已入库的模型排名、风险和公告，返回信号日、预测目标日和出处；歧义返回候选。"),
         StructuredTool.from_function(resolve, name="resolve_stock_security", args_schema=SecurityArgs,
             description="按用户点名的公司、简称或代码查询证券身份。返回 ambiguous 时列出候选名称和代码询问用户。"),
         StructuredTool.from_function(announcements, name="search_stock_announcements", args_schema=AnnouncementArgs,

@@ -1,7 +1,9 @@
 """Read securities and their published material in the authenticated market schema."""
 from __future__ import annotations
 
-from psycopg import sql
+from math import isfinite
+
+from psycopg import DataError, ProgrammingError, sql
 
 from core.market_scope import market_schema
 from core.user_scope import current_owner
@@ -23,6 +25,18 @@ def _timestamp(column):
     return sql.SQL("""CASE WHEN ({s}) ~ '^[0-9]{{4}}-?[0-9]{{2}}-?[0-9]{{2}}[T ][0-9]{{2}}:[0-9]{{2}}'
                           AND pg_input_is_valid(({s}), 'timestamp with time zone')
                        THEN ({s})::timestamptz END""").format(s=stamp)
+
+
+def _prediction_timestamp():
+    # Replacements can be backfilled well after the signal date.
+    return _timestamp(sql.SQL("coalesce(nullif(updated_at,''),created_at)"))
+
+
+def _news_timestamp():
+    # Date-only notice feeds store midnight after normalization.
+    return _timestamp(sql.SQL("""CASE WHEN source='akshare_stock_notice_report'
+        AND publish_time ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T]00:00:00$'
+        THEN left(publish_time,10) ELSE publish_time END"""))
 
 
 def security_candidates(mention: str, cutoff: str, *, current_master: bool = False) -> list[dict]:
@@ -62,14 +76,14 @@ def security_candidates(mention: str, cutoff: str, *, current_master: bool = Fal
         if "model_prediction" in available:
             inputs.append(sql.SQL("""
                 SELECT stock_code, stock_name, NULL::text, NULL::text, 'model_prediction', prediction_id,
-                       (trade_date || ' 15:00:00')::timestamptz AS evidenced_at
+                       {stamp} AS evidenced_at
                 FROM {table}
-                WHERE source_kind='ranking' AND replace(trade_date,'-','') = (
+                WHERE source_kind='ranking' AND {stamp} <= %(cutoff)s::timestamptz AND replace(trade_date,'-','') = (
                     SELECT max(replace(trade_date,'-','')) FROM {table}
-                    WHERE source_kind='ranking' AND replace(trade_date,'-','') <=
+                    WHERE source_kind='ranking' AND {stamp} <= %(cutoff)s::timestamptz AND replace(trade_date,'-','') <=
                         to_char(CASE WHEN %(cutoff)s::timestamptz::time < time '15:00' THEN %(cutoff)s::timestamptz::date - 1
                                      ELSE %(cutoff)s::timestamptz::date END, 'YYYYMMDD'))
-                """).format(table=sql.Identifier(schema, "model_prediction")))
+                """).format(table=sql.Identifier(schema, "model_prediction"), stamp=_prediction_timestamp()))
         if "news_chunk" in available:
             # Only an issuer-prefixed disclosure with a direct, consistent stock
             # tag can identify a security. Never derive identity from article text.
@@ -83,7 +97,7 @@ def security_candidates(mention: str, cutoff: str, *, current_master: bool = Fal
                               IN ('','[]','["' || stock_code || '"]')
                 ) notices WHERE published <= %(cutoff)s::timestamptz
                     AND issuer !~ '^(公告|证券代码|证券简称|关于|提示|标题|来源|资讯|摘要)'
-                """).format(stamp=_timestamp(sql.Identifier("publish_time")), table=sql.Identifier(schema, "news_chunk")))
+                """).format(stamp=_news_timestamp(), table=sql.Identifier(schema, "news_chunk")))
         if not inputs:
             return []
         statement = sql.SQL("""
@@ -98,13 +112,37 @@ def security_candidates(mention: str, cutoff: str, *, current_master: bool = Fal
                 FROM matches WHERE code ~ '^[0-9]{{6}}$'
                 ORDER BY code, priority, evidenced_at DESC NULLS LAST, source, source_id, name
             ) SELECT * FROM distinct_codes ORDER BY priority, stock_code LIMIT 9
-            """).format(inputs=sql.SQL(" UNION ALL ").join(inputs))
-        return list(conn.execute(statement, parameters))
+            """)
+
+        def read_sources(sources):
+            query = statement.format(inputs=sql.SQL(" UNION ALL ").join(sources))
+            with conn.transaction():
+                return list(conn.execute(query, parameters))
+
+        try:
+            return read_sources(inputs)
+        except (ProgrammingError, DataError):
+            # A legacy optional table may exist but be unreadable (e.g. a
+            # missing column or permission). Preserve the same cross-source
+            # disambiguation over the sources we can actually read.
+            readable = []
+            for source in inputs:
+                try:
+                    read_sources([source])
+                except (ProgrammingError, DataError):
+                    continue
+                readable.append(source)
+            if not readable:
+                raise
+            rows = read_sources(readable)
+            if not rows:
+                raise  # Missing evidence in an unreadable source is unknown.
+            return [{**row, "partial_identity_sources": True} for row in rows]
 
 
 def announcement_chunks(code: str, start_day: str | None, cutoff: str, limit: int) -> list[dict]:
     # Do not traverse news-to-industry/sector mappings. This tool works with direct issuer tags.
-    table = sql.Identifier(_schema(), "news_chunk")
+    schema = _schema()
     with get_connection() as conn:
         conn.execute("SET LOCAL TIME ZONE 'Asia/Shanghai'")
         return list(conn.execute(sql.SQL("""
@@ -114,8 +152,56 @@ def announcement_chunks(code: str, start_day: str | None, cutoff: str, limit: in
                        {stamp} AS published
                 FROM {table} WHERE stock_code=%s
             )
-            SELECT * FROM timed
-            WHERE published <= %s::timestamptz AND published >= coalesce(%s::timestamptz,'-infinity'::timestamptz)
-            ORDER BY published DESC, news_id, chunk_index, chunk_id
-            LIMIT %s
-        """).format(table=table,stamp=_timestamp(sql.Identifier("publish_time"))), (code, cutoff, start_day, limit)))
+            SELECT p.*, e.url FROM (
+                SELECT * FROM timed
+                WHERE published <= %s::timestamptz AND published >= coalesce(%s::timestamptz,'-infinity'::timestamptz)
+                ORDER BY published DESC, news_id, chunk_index, chunk_id LIMIT %s
+            ) p LEFT JOIN {events} e USING (news_id)
+            ORDER BY p.published DESC, p.news_id, p.chunk_index, p.chunk_id
+        """).format(table=sql.Identifier(schema, "news_chunk"), events=sql.Identifier(schema, "news_event"),
+                    stamp=_news_timestamp()), (code, cutoff, start_day, limit)))
+
+
+def published_stock_ranking(code: str, cutoff: str) -> dict:
+    """Read one security in the most recent fully available ranking at the cutoff."""
+    table = sql.Identifier(_schema(), "model_prediction")
+    query = sql.SQL("""
+        WITH dated AS (
+            SELECT prediction_id, stock_code, trade_date, coalesce(prediction_for_date,'') AS target,
+                   model_name, coalesce(CASE WHEN pg_input_is_valid(payload_json,'jsonb')
+                       THEN payload_json::jsonb->>'model_version' END,'') AS version,
+                   pred_rank, pred_score, confidence, risk_level, {stamp} AS available_at
+            FROM {table} WHERE source_kind='ranking' AND replace(trade_date,'-','') <=
+                to_char(CASE WHEN %(cutoff)s::timestamptz::time < time '15:00' THEN %(cutoff)s::timestamptz::date - 1
+                         ELSE %(cutoff)s::timestamptz::date END, 'YYYYMMDD')
+        ), snapshots AS (
+            SELECT trade_date, target, model_name, version, count(*) AS universe_size, max(available_at) AS available_at
+            FROM dated GROUP BY trade_date, target, model_name, version
+            HAVING count(available_at)=count(*) AND max(available_at) <= %(cutoff)s::timestamptz
+        )
+        SELECT s.trade_date, s.target AS prediction_for_date, s.model_name, s.version AS model_version,
+               s.universe_size, s.available_at, d.prediction_id, d.pred_rank AS rank, d.pred_score AS score,
+               d.confidence, d.risk_level, count(d.prediction_id) OVER () AS matching_scores
+        FROM snapshots s LEFT JOIN dated d
+          ON (d.trade_date,d.target,d.model_name,d.version)=(s.trade_date,s.target,s.model_name,s.version)
+          AND d.stock_code=%(code)s
+        WHERE replace(s.trade_date,'-','')=(SELECT max(replace(trade_date,'-','')) FROM snapshots)
+        ORDER BY d.prediction_id IS NULL,s.target,s.model_name,s.version,d.prediction_id LIMIT 2
+    """).format(table=table, stamp=_prediction_timestamp())
+    with get_connection() as conn:
+        conn.execute("SET LOCAL TIME ZONE 'Asia/Shanghai'")
+        records = list(conn.execute(query, {"code": code, "cutoff": cutoff}))
+    result = {"source": "model_prediction.ranking", "stock_code": code}
+    if not records:
+        return {**result, "status": "no_score", "message": "截止时点前没有完整可用的榜单"}
+    row = records[0]
+    count = row.pop("matching_scores")
+    if not count:
+        return {**result, "status": "no_score", "trade_date": row["trade_date"], "message": "该股未列入最新一期榜单"}
+    if count > 1:
+        options = [{k: r[k] for k in ("prediction_for_date", "model_name", "model_version")} for r in records]
+        return {**result, "status": "multiple_scores", "trade_date": row["trade_date"],
+                "matching_scores": count, "candidates": options, "message": "最新信号日有多条匹配记录，请指定模型或预测目标日"}
+    if row["score"] is None or not isfinite(row["score"]) or row["rank"] is None:
+        return {**result, "status": "incomplete_score", "trade_date": row["trade_date"]}
+    return {**result, "status": "ok", **row}
