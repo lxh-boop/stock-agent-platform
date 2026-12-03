@@ -91,7 +91,13 @@ class RankingFactorStore:
         if (names != list(expected_features) or len(codes) != row["row_count"]
                 or len(row["feature_dtypes"]) != len(names)):
             raise RuntimeError("ranking_factor_snapshot_contract_mismatch")
-        panel = pd.DataFrame(row["matrix"], columns=names).astype(dict(zip(names, row["feature_dtypes"])))
+        values = np.asarray(row["matrix"], dtype=np.float64)
+        if values.shape != (len(codes), len(names)):
+            raise RuntimeError("ranking_factor_snapshot_contract_mismatch")
+        panel = pd.DataFrame({
+            name: column.astype(dtype, copy=False)
+            for name, dtype, column in zip(names, row["feature_dtypes"], values.T)
+        })
         panel.insert(0, "code", pd.Series(codes, dtype=object))
         panel.insert(0, "date", pd.Timestamp(signal_date))
         return panel, names, row["audit"]
