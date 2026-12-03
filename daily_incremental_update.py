@@ -30,8 +30,6 @@ from database.repositories import PredictionRepository
 from database.ranking_factor_store import open_ranking_factor_store
 from news_db_sync import sync_event_cache_to_agent_db
 from news_features import add_news_event_features
-from pipelines.daily_update_pipeline import run_daily_update_pipeline
-from pipelines.schemas import PipelineContext
 from portfolio.paper_market_data import merge_paper_market_ohlc
 from ranking_runtime import (
     ACTIVE_MODEL_BACKEND,
@@ -360,6 +358,9 @@ def run_post_prediction_ai_adjustment(
     paper_trading_enabled: bool = False,
     dry_run: bool = False,
 ):
+    from pipelines.daily_update_pipeline import run_daily_update_pipeline
+    from pipelines.schemas import PipelineContext
+
     context = PipelineContext(
         user_id=user_id,
         trade_date="latest",
