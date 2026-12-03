@@ -36,8 +36,9 @@ class Accounts:
     def account_settings(self, user):
         return self.rows[user]
     def save_account_settings(self, user, *, config, llm_ciphertext, tushare_ciphertext):
-        self.rows[user] = {"config": dict(config), "llm_api_key_ciphertext": llm_ciphertext,
-                           "tushare_token_ciphertext": tushare_ciphertext}
+        self.rows[user].update(config=dict(config), llm_api_key_ciphertext=llm_ciphertext)
+        if tushare_ciphertext is not None:
+            self.rows[user]["tushare_token_ciphertext"] = tushare_ciphertext
     def scheduler_settings(self, user):
         return self.schedules.get(user, {})
     def save_scheduler_settings(self, user, value):

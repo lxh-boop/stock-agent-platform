@@ -24,6 +24,7 @@ runtime/
 external_repos/
 
 # Secrets and machine-local configuration
+deploy/server.env
 .env
 .env.*
 !.env.example

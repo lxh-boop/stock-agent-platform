@@ -72,12 +72,16 @@ def source_schema(conn) -> str:
     return validate_source_schema(schemas.pop())
 
 
-def _administrator_token() -> str:
+def _configured_publication_token() -> str:
+    """Resolve the publisher's deployment secret independently of account settings."""
+    token = os.environ.get("TUSHARE_TOKEN", "").strip()
+    if token:
+        return token
     name = os.environ.get("STOCK_TUSHARE_TOKEN_FILE", "").strip()
     if name:
         path = Path(name)
         return path.read_text(encoding="utf-8").strip() if path.is_file() else ""
-    return os.environ.get("TUSHARE_TOKEN", "").strip()
+    return ""
 
 
 def _seed(source: Path, destination: Path):
@@ -415,7 +419,7 @@ def publish(*, trade_date: str | None = None, check: bool = False) -> dict:
     root = shared_data_root()
     if not root.is_dir():
         raise PublicationError("shared_market_data_directory_missing")
-    token = _administrator_token()
+    token = _configured_publication_token()
     with get_connection(scoped=False) as conn:
         # Session lock survives intermediate commits while downloads are performed. Closing
         # the connection releases it, including on worker termination.
@@ -455,7 +459,7 @@ def publish(*, trade_date: str | None = None, check: bool = False) -> dict:
                 "last_managed_signal_date": str(state["signal_date"]) if state else None,
             }
         if not token:
-            raise PublicationError("administrator_tushare_token_missing")
+            raise PublicationError("shared_market_tushare_token_missing")
         from data_tushare import build_market_data_window, init_tushare_pro
 
         pro = init_tushare_pro(token)

@@ -1,12 +1,12 @@
-# Loaded only for the administrator's one-shot publication.
+# Loaded by the scheduled server-side publication process.
 services:
   shared-market-publisher:
     image: stock_prod-api
     pull_policy: never
     init: true
     restart: "no"
-    mem_limit: "${STOCK_MARKET_WORKER_MEMORY_LIMIT:-512m}"
-    memswap_limit: "${STOCK_MARKET_WORKER_MEMORY_LIMIT:-512m}"
+    mem_limit: "${STOCK_SHARED_PUBLISHER_MEMORY_LIMIT:-${STOCK_MARKET_WORKER_MEMORY_LIMIT:-512m}}"
+    memswap_limit: "${STOCK_SHARED_PUBLISHER_MEMORY_LIMIT:-${STOCK_MARKET_WORKER_MEMORY_LIMIT:-512m}}"
     cpus: 1.0
     working_dir: /app
     entrypoint: ["python", "-u", "-m", "scripts.publish_shared_market"]
@@ -16,7 +16,7 @@ services:
       STOCK_APP_ENV: production
       STOCK_MARKET_DATA_MODE: "${STOCK_MARKET_DATA_MODE:?Shared market mode must be configured on this deployment}"
       STOCK_SHARED_DATA_ROOT: /app/shared_market_data
-      STOCK_TUSHARE_TOKEN_FILE: /run/secrets/shared_tushare_token
+      TUSHARE_TOKEN: "${STOCK_SHARED_MARKET_TUSHARE_TOKEN:-}"
       STOCK_POSTGRES_HOST: postgres
       STOCK_POSTGRES_PORT: "5432"
       STOCK_POSTGRES_DB: stock_daily_app
@@ -31,12 +31,6 @@ services:
       - type: bind
         source: ${STOCK_SHARED_DATA_HOST_PATH:?An existing shared data source is required}
         target: /app/shared_market_data
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${STOCK_MARKET_TOKEN_HOST_FILE:?An administrator token file is required}
-        target: /run/secrets/shared_tushare_token
-        read_only: true
         bind:
           create_host_path: false
       - ./data:/app/data:ro

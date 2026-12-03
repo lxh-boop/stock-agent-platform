@@ -76,13 +76,15 @@ class AuthRepository:
         }
 
     def save_account_settings(self, user_id: str, *, config: dict[str, Any],
-                              llm_ciphertext: str, tushare_ciphertext: str) -> None:
+                              llm_ciphertext: str, tushare_ciphertext: str | None) -> None:
         self.account_settings(user_id)
-        self.store.update("user_account", {"user_id": str(user_id)}, {
+        changes = {
             "llm_config_json": json.dumps(config, ensure_ascii=False),
             "llm_api_key_ciphertext": llm_ciphertext,
-            "tushare_token_ciphertext": tushare_ciphertext,
-        })
+        }
+        if tushare_ciphertext is not None:
+            changes["tushare_token_ciphertext"] = tushare_ciphertext
+        self.store.update("user_account", {"user_id": str(user_id)}, changes)
 
     def scheduler_settings(self, user_id: str) -> dict[str, Any]:
         account = self.get_account(user_id)

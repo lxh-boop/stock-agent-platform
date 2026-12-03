@@ -1,7 +1,7 @@
 """Account-scoped credential resolution.
 
 No fallback to other accounts' credentials or platform-wide API keys.
-Platform scheduled market updates continue to use system credentials.
+Shared market publication resolves its credential separately from user requests.
 """
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from core.config.user_credentials import decrypt_credential, encrypt_credential
+from core.market_scope import shared_market_enabled
 from database.repositories.auth_repository import AuthRepository
 
 LLM_CONFIG_KEYS = (
@@ -42,7 +43,7 @@ def update_user_settings(
     if clear_tushare and tushare_token:
         raise ValueError("tushare_credential_clear_conflict")
     encrypted_llm = current["llm_api_key_ciphertext"]
-    encrypted_tushare = current["tushare_token_ciphertext"]
+    encrypted_tushare = None
     if clear_llm:
         encrypted_llm = ""
     elif llm_key:
@@ -142,7 +143,6 @@ def public_settings_for_user(user_id: str) -> dict[str, Any]:
             "default_available": False,
         },
     }
-    from core.market_scope import shared_market_enabled
     shared["market_data"] = {"mode": "shared" if shared_market_enabled() else "personal",
                              "personal_download_enabled": not shared_market_enabled()}
     if shared_market_enabled():
@@ -179,9 +179,8 @@ def save_settings_for_user(user_id: str, *, is_admin: bool, values: dict[str, An
 
     if not values.get("confirmed"):
         raise ValueError("settings_update_confirmation_required")
-    from core.market_scope import shared_market_enabled
     if shared_market_enabled():
-        if values.get("tushare_credential") or values.get("scheduler_enabled"):
+        if values.get("tushare_credential") or values.get("clear_tushare_credential") or values.get("scheduler_enabled"):
             raise ValueError("shared_market_personal_download_disabled")
         values = {**values, "scheduler_enabled": False}
     mode = str(values.get("llm_mode") or "api")
@@ -228,6 +227,8 @@ def private_credential_for_user(user_id: str, secret_id: str) -> str:
     columns = {"llm_api_key": "llm_api_key_ciphertext", "tushare_token": "tushare_token_ciphertext"}
     if secret_id not in columns:
         raise ValueError("unsupported_account_credential")
+    if secret_id == "tushare_token" and shared_market_enabled():
+        return ""
     return decrypt_credential(AuthRepository().account_settings(user_id)[columns[secret_id]])
 
 
@@ -240,6 +241,6 @@ def runtime_config_for_user(user_id: str) -> dict[str, Any]:
     cfg.update({key: value for key, value in account["config"].items() if key in LLM_CONFIG_KEYS})
     cfg["current_user_id"] = user_id
     cfg["llm_api_key"] = decrypt_credential(account["llm_api_key_ciphertext"])
-    cfg["tushare_token"] = decrypt_credential(account["tushare_token_ciphertext"])
+    cfg["tushare_token"] = "" if shared_market_enabled() else decrypt_credential(account["tushare_token_ciphertext"])
     cfg.update(repo.scheduler_settings(user_id))
     return cfg

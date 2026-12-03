@@ -92,6 +92,22 @@ def test_local_profile_accepts_docker_host_bridge(monkeypatch) -> None:
     assert "host.docker.internal" in profile.base_url
 
 
+def test_dashboard_shared_settings_hide_provider_credential_status(monkeypatch):
+    import application.web_settings_service as settings
+
+    monkeypatch.setenv("STOCK_MARKET_DATA_MODE", "shared")
+    monkeypatch.setattr(settings, "load_local_config", lambda: {"tushare_token": "private-test-value"})
+    monkeypatch.setattr(settings, "scheduler_public_status", lambda: {})
+    def unexpected_lookup():
+        raise AssertionError("Shared web requests must not resolve the provider's credential")
+    service = WebSettingsApplicationService()
+    monkeypatch.setattr(service, "_external_tushare_credential_configured", unexpected_lookup)
+    public = service.public_settings()
+    assert public["credentials"]["tushare_configured"] is False
+    assert not any(public["configuration"]["tushare"].values())
+    assert "private-test-value" not in str(public)
+
+
 def test_tushare_loader_prefers_saved_local_credential(monkeypatch, tmp_path: Path) -> None:
     import local_config
     from data_tushare import get_token
