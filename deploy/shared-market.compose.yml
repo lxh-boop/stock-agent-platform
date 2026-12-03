@@ -5,8 +5,8 @@ services:
     pull_policy: never
     init: true
     restart: "no"
-    mem_limit: "${STOCK_MARKET_WORKER_MEMORY_LIMIT:-512m}"
-    memswap_limit: "${STOCK_MARKET_WORKER_MEMORY_LIMIT:-512m}"
+    mem_limit: "${STOCK_SHARED_PUBLISHER_MEMORY_LIMIT:-${STOCK_MARKET_WORKER_MEMORY_LIMIT:-512m}}"
+    memswap_limit: "${STOCK_SHARED_PUBLISHER_MEMORY_LIMIT:-${STOCK_MARKET_WORKER_MEMORY_LIMIT:-512m}}"
     cpus: 1.0
     working_dir: /app
     entrypoint: ["python", "-u", "-m", "scripts.publish_shared_market"]
