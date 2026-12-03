@@ -8,6 +8,8 @@ import pandas as pd
 
 from confidence_scoring import add_confidence_scores
 from config import ACTIVE_RANKING_FEATURE_DIR
+from core.market_release import ranking_feature_directory
+from database.ranking_factor_store import RankingFactorStore, open_ranking_factor_store
 from ranking_schema import normalize_ranking_columns, validate_ranking_schema
 from risk_scoring import add_risk_scores
 from stock_ranker.registered_ensemble import RegisteredRankEnsemble
@@ -20,6 +22,7 @@ from .settings import (
     ACTIVE_MODEL_NAME,
     ACTIVE_MODEL_VERSION,
     load_active_model_manifest,
+    ranking_feature_contract,
     validate_active_model_assets,
 )
 
@@ -146,16 +149,7 @@ def _rank_bucket_rate(rank: pd.Series, validation: dict[str, Any]) -> pd.Series:
     )
 
 
-def generate_active_ranking(
-    *,
-    signal_date: str,
-    prediction_date: str,
-    feature_data: pd.DataFrame | None = None,
-    feature_dir: str | Path = ACTIVE_RANKING_FEATURE_DIR,
-    candidate_codes: set[str] | None = None,
-    manifest_path: str | Path = ACTIVE_MODEL_MANIFEST_PATH,
-    model_dir: str | Path = ACTIVE_MODEL_DIR,
-) -> tuple[pd.DataFrame, dict[str, Any]]:
+def _registered_model(manifest_path, model_dir):
     assets = validate_active_model_assets(
         manifest_path=manifest_path,
         model_dir=model_dir,
@@ -165,16 +159,53 @@ def generate_active_ranking(
         raise RuntimeError(f"主动排名模型资产未就绪：{assets}")
     manifest = load_active_model_manifest(manifest_path)
     ensemble = RegisteredRankEnsemble.from_manifest(manifest, model_dir=model_dir)
-    lookback = int((manifest.get("inference") or {}).get("lookback_trading_days") or 400)
-    panel, features, data_audit = build_tushare_panel(
-        feature_dir,
+    return assets, manifest, ensemble
+
+
+def prepare_active_ranking_factors(
+    *, signal_date: str, store: RankingFactorStore,
+    feature_dir: str | Path = ACTIVE_RANKING_FEATURE_DIR,
+    candidate_codes: set[str] | None = None,
+    manifest_path: str | Path = ACTIVE_MODEL_MANIFEST_PATH,
+    model_dir: str | Path = ACTIVE_MODEL_DIR,
+) -> int:
+    """Calculate the signal day's model factors during the data update, before inference."""
+    _, manifest, ensemble = _registered_model(manifest_path, model_dir)
+    panel, features, audit = build_tushare_panel(
+        ranking_feature_directory(feature_dir),
         start_date=signal_date,
         end_date=signal_date,
         required_features=ensemble.required_features,
-        source_lookback_trading_days=lookback,
+        source_lookback_trading_days=int((manifest.get("inference") or {}).get("lookback_trading_days") or 400),
     )
     if candidate_codes is not None:
-        panel = panel.loc[panel["code"].isin(candidate_codes)].copy()
+        panel = panel.loc[panel["code"].isin(candidate_codes)]
+        if set(panel["code"]) != candidate_codes:
+            raise ValueError("incomplete_daily_ranking_factor_universe")
+    store.replace_day(signal_date, ranking_feature_contract(manifest), panel, features, audit)
+    return len(panel)
+
+
+def generate_active_ranking(
+    *,
+    signal_date: str,
+    prediction_date: str,
+    feature_data: pd.DataFrame | None = None,
+    feature_dir: str | Path = ACTIVE_RANKING_FEATURE_DIR,
+    candidate_codes: set[str] | None = None,
+    manifest_path: str | Path = ACTIVE_MODEL_MANIFEST_PATH,
+    model_dir: str | Path = ACTIVE_MODEL_DIR,
+    factor_store: RankingFactorStore | None = None,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    assets, manifest, ensemble = _registered_model(manifest_path, model_dir)
+    key = ranking_feature_contract(manifest)
+    if factor_store is None:
+        with open_ranking_factor_store() as reader:
+            panel, features, data_audit = reader.read_day(signal_date, key, ensemble.required_features)
+    else:
+        panel, features, data_audit = factor_store.read_day(signal_date, key, ensemble.required_features)
+    if candidate_codes is not None:
+        panel = panel.loc[panel["code"].isin(candidate_codes)]
     minimum_candidates = int((manifest.get("inference") or {}).get("minimum_candidates") or 15)
     if len(panel) < minimum_candidates:
         raise RuntimeError(
@@ -186,7 +217,7 @@ def generate_active_ranking(
     out = _attach_context(
         scored,
         panel,
-        feature_dir=Path(feature_dir),
+        feature_dir=ranking_feature_directory(feature_dir),
         feature_data=feature_data,
         signal_date=signal_date,
     )

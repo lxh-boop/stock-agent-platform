@@ -171,3 +171,34 @@ def test_missing_training_index_keeps_refresh_unready(cached_features, build_pan
     with pytest.raises(RuntimeError, match="market_index_000906"):
         build_panel(directory, start_date="2026-11-18", end_date="2026-11-18",
                     required_features=INDEX_FEATURES, source_lookback_trading_days=400)
+
+
+def test_single_day_features_match_history_after_partitioning(cached_features, build_panel):
+    from core.tushare_cache import seed_partitions
+
+    directory, dates, _ = cached_features
+    basic_path = directory / "daily_basic.csv"
+    basic = pd.read_csv(basic_path, dtype={"trade_date": str, "ts_code": str})
+    # The lag counts this stock's observed prices even when the trading calendar advances.
+    suspended = basic["ts_code"].eq("600000.SH") & basic["trade_date"].isin(dates[-36:-14])
+    basic = basic.loc[~suspended]
+    basic.to_csv(basic_path, index=False)
+    features = ["tech_ret_250", "cross_pct_tech_ret_250", "basic_pe_ttm", "flow_net_ratio_mean_60",
+                "margin_financing_balance_change", "market_index_000300_vol_ratio_60",
+                "market_hsgt_north_money_mean_60", "market_prior_up_rate_60"]
+    end = str(pd.Timestamp(dates[-1]).date())
+    options = dict(end_date=end, required_features=features, source_lookback_trading_days=251)
+    history, _, _ = build_panel(directory, start_date=dates[-3], **options)
+    expected = history.loc[history["date"].eq(pd.Timestamp(end))].reset_index(drop=True)
+    assert len(expected) == 3
+    assert np.isnan(expected.loc[expected["code"].eq("600000"), "tech_ret_250"].iloc[0])
+    assert expected.loc[expected["code"].eq("000001"), "tech_ret_250"].notna().all()
+
+    partitioned = directory / "partitioned"
+    partitioned.mkdir()
+    for source in directory.glob("*.csv"):
+        seed_partitions(source, partitioned / source.name)
+    for cache in (directory, partitioned):
+        result, columns, audit = build_panel(cache, start_date=end, **options)
+        assert columns == features and audit["days"] == 1
+        pd.testing.assert_frame_equal(result.reset_index(drop=True), expected, check_exact=True)

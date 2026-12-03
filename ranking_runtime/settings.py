@@ -21,6 +21,16 @@ ACTIVE_MODEL_DIR = Path(ACTIVE_RANKING_MODEL_DIR)
 ACTIVE_MODEL_MANIFEST_PATH = Path(ACTIVE_RANKING_MODEL_MANIFEST_PATH)
 
 
+def ranking_feature_contract(manifest: dict[str, Any]) -> str:
+    """Identify the input formula, window and registered column contract of a stored day."""
+    payload = (
+        "tushare-panel-v1", manifest["alias"], manifest["version"],
+        int((manifest.get("inference") or {}).get("lookback_trading_days") or 400),
+        [m["sha256"] for m in manifest["fusion"]["members"]],
+    )
+    return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+
+
 def load_active_model_manifest(
     path: str | Path | None = None,
 ) -> dict[str, Any]:
@@ -123,6 +133,7 @@ __all__ = [
     "ACTIVE_MODEL_NAME",
     "ACTIVE_MODEL_VERSION",
     "load_active_model_manifest",
+    "ranking_feature_contract",
     "resolve_checkpoint_path",
     "validate_active_model_assets",
 ]

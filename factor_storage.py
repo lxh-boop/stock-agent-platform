@@ -1,7 +1,10 @@
 """日更 Alpha158 增量计算与数据库读取；纯计算训练接口仍由 factor_provider 提供。"""
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import date
 import hashlib
+from pathlib import Path
 import numpy as np
 import pandas as pd
 
@@ -14,7 +17,14 @@ from config import PRED_HORIZON
 from database.alpha158_store import Alpha158Store
 
 
-def dependency_hashes(group: pd.DataFrame) -> dict:
+@dataclass
+class StockQuoteWindow:
+    """Raw warmup observations plus the first date eligible to write."""
+    quotes: pd.DataFrame
+    first_output: date
+
+
+def dependency_hashes(group: pd.DataFrame, *, since: date | None = None) -> dict:
     """指纹包含本行及前 60 行；历史修订会使受影响的后续窗口失效。"""
     columns = ['date', 'code', *RAW_COLUMNS]
     values = pd.util.hash_pandas_object(group[columns], index=False).to_numpy(dtype='<u8')
@@ -26,7 +36,7 @@ def dependency_hashes(group: pd.DataFrame) -> dict:
     row_meta = pd.util.hash_pandas_object(meta_frame, index=False).to_numpy(dtype='<u8')
     return {as_date(day): hashlib.sha256(
         values[max(0, index - LOOKBACK_ROWS):index + 1].tobytes() + row_meta[index:index + 1].tobytes()
-    ).hexdigest() for index, day in enumerate(group['date'])}
+    ).hexdigest() for index, day in enumerate(group['date']) if since is None or day.date() >= since}
 
 
 def refresh_alpha158(raw_data: pd.DataFrame, *, as_of: object, store=None) -> dict:
@@ -38,17 +48,24 @@ def refresh_alpha158(raw_data: pd.DataFrame, *, as_of: object, store=None) -> di
 
 
 def refresh_alpha158_stocks(stock_frames, *, as_of: object, store=None) -> dict:
-    """Consume one stock at a time; retain incremental hashes and atomic watermark updates."""
+    """Consume stock frames or an indexed raw cache under the factor writer's watermark lock."""
     from factor_provider import _normalise_raw
     if len(FEATURE_COLUMNS) != 158:
         raise ValueError('alpha158_contract_requires_158_columns')
     day = as_date(as_of)
     cutoff = retention_cutoff(day)
     repository = store if store is not None else Alpha158Store()
-    input_rows, calculated_rows, reused_rows = 0, 0, 0
+    input_rows, calculated_rows, reused_rows, quote_rows = 0, 0, 0, 0
     seen, target_present = set(), False
     with repository.update(day) as writer:
-        for frame in stock_frames:
+        if isinstance(stock_frames, Path):
+            from raw_history_index import quote_windows
+            windows = quote_windows(stock_frames, day, writer.previous_signal)
+            stock_frames = (StockQuoteWindow(group, dirty) if dirty else group for group, dirty in windows)
+        for item in stock_frames:
+            first_output = item.first_output if isinstance(item, StockQuoteWindow) else None
+            frame = item.quotes if isinstance(item, StockQuoteWindow) else item
+            quote_rows += len(frame)
             group = _normalise_raw(frame)
             group = group.loc[group['date'].dt.date <= day].drop_duplicates(['code', 'date'], keep='last').copy()
             if group.empty:
@@ -63,10 +80,11 @@ def refresh_alpha158_stocks(stock_frames, *, as_of: object, store=None) -> dict:
             if not np.isfinite(group[list(RAW_COLUMNS)].to_numpy()).all():
                 raise ValueError('alpha158_nonfinite_raw_input')
             target_present = target_present or group['date'].max().date() == day
-            fingerprints = dependency_hashes(group)
-            stored = writer.fingerprints(str(code))
+            fingerprints = dependency_hashes(group, since=first_output)
+            stored = writer.fingerprints(code, since=first_output) if first_output else writer.fingerprints(code)
             group_dates = list(group['date'].dt.date)
-            eligible = [index for index, day_value in enumerate(group_dates) if day_value >= cutoff]
+            eligible_from = max(cutoff, first_output) if first_output else cutoff
+            eligible = [index for index, day_value in enumerate(group_dates) if day_value >= eligible_from]
             dirty = [index for index in eligible if stored.get(group_dates[index]) != fingerprints[group_dates[index]]]
             reused_rows += len(eligible) - len(dirty)
             if not dirty:
@@ -91,7 +109,8 @@ def refresh_alpha158_stocks(stock_frames, *, as_of: object, store=None) -> dict:
         if not target_present:
             raise RuntimeError('alpha158_target_date_missing_no_prune')
         stats = writer.finish()
-    return {**stats, 'calculated_rows': calculated_rows, 'calculation_input_rows': input_rows, 'reused_rows': reused_rows}
+    return {**stats, 'calculated_rows': calculated_rows, 'calculation_input_rows': input_rows,
+            'raw_quote_rows_read': quote_rows, 'reused_rows': reused_rows}
 
 
 def load_stored_alpha158(*, recent_trading_days: int | None = 120, end_date: object | None = None,
