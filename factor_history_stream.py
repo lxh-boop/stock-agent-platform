@@ -15,11 +15,12 @@ RAW_CACHE_COLUMNS = ('date', 'code', 'name', 'open', 'close', 'high', 'low',
                      'volume', 'amount', 'pct_chg', 'vwap', 'turnover', 'adj_factor')
 
 
-def iter_stock_history(path: str | Path, *, chunksize: int = 10000):
+def iter_stock_history(path: str | Path, *, chunksize: int = 10000, name_as_text: bool = False):
     """Read the code-sorted cache produced below, keeping at most one stock tail."""
     tail = pd.DataFrame()
     previous = ''
-    with pd.read_csv(path, dtype={'code': str}, float_precision='round_trip',
+    dtypes = {'code': str, 'name': str} if name_as_text else {'code': str}
+    with pd.read_csv(path, dtype=dtypes, float_precision='round_trip',
                      chunksize=chunksize) as reader:
         for chunk in reader:
             if chunk.empty:
@@ -43,7 +44,7 @@ def iter_stock_history(path: str | Path, *, chunksize: int = 10000):
 
 def sync_factor_history_streamed(*, pro, token, stock_pool, as_of, raw_path,
                                 source_paths, fetcher, normalize, merge,
-                                fetch_workers=None, batch_size=40, chunksize=10000):
+                                fetch_workers=None, batch_size=40, chunksize=10000, indexed=False):
     """Same gap/10-day-revision policy and atomic batch checkpoints, without a full frame."""
     end, start = as_date(as_of), raw_history_start(as_of)
     codes = sorted(stock_pool)
@@ -68,6 +69,31 @@ def sync_factor_history_streamed(*, pro, token, stock_pool, as_of, raw_path,
             pass
     if not isinstance(saved, dict):
         saved = {}
+    if indexed:
+        from raw_history_index import indexed_merge, read_index
+
+        with read_index(cache) as (index, meta):
+            if meta and meta['pool'] == stock_pool and saved.get('stock_codes') == codes:
+                covered = set(saved.get('completed_dates') or [])
+                needed = sorted((set(days) - covered) | set(days[-10:]))
+                # Large backfills retain the legacy resumable batches. Normal updates
+                # compare only the downloaded tail and copy older CSV bytes untouched.
+                if len(needed) <= max(1, batch_size):
+                    fresh = fetcher(token=token, stock_pool=stock_pool, end_date=end.strftime('%Y%m%d'),
+                                    include_adj_factor=True, max_workers=fetch_workers,
+                                    trade_dates=needed, require_complete=True)
+                    completed = set(fresh.attrs.get('completed_trade_dates') or [])
+                    if not set(needed).issubset(completed):
+                        raise RuntimeError('alpha158_history_incomplete_batch_no_factor_prune')
+                    current, decoded = indexed_merge(
+                        cache, index, meta, stock_pool, end, start, needed,
+                        normalize(fresh, stock_pool), merge, RAW_CACHE_COLUMNS,
+                    )
+                    coverage = {'stock_codes': codes, 'completed_dates': sorted((covered | completed) & set(days))}
+                    _replace_file(progress, lambda path: path.write_text(json.dumps(coverage), encoding='utf-8'))
+                    return current, {'requested_dates': len(needed), 'downloaded_rows': len(fresh),
+                                     'old_quote_rows_decoded': decoded, 'raw_history_start': str(start),
+                                     'history_processing': 'one_stock_at_a_time', 'history_merge_mode': 'indexed_tail'}
     latest = []
     with TemporaryDirectory(prefix='.stock-history-', dir=cache.parent) as directory:
         folder = Path(directory)
@@ -202,6 +228,9 @@ def sync_factor_history_streamed(*, pro, token, stock_pool, as_of, raw_path,
         if not target_present:
             raise RuntimeError('alpha158_history_target_missing_no_factor_prune')
     current = pd.concat(latest, ignore_index=True) if latest else pd.DataFrame(columns=RAW_CACHE_COLUMNS)
+    if indexed:
+        from raw_history_index import build_index
+        build_index(cache, stock_pool, end)
     return current, {'requested_dates': len(needed), 'downloaded_rows': fetched,
                      'raw_history_start': str(start), 'history_processing': 'one_stock_at_a_time',
                      'history_merge_mode': 'sorted_stream' if source_sorted else 'legacy_partition'}

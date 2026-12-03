@@ -27,16 +27,16 @@ from data_tushare import (
     init_tushare_pro,
 )
 from database.repositories import PredictionRepository
+from database.ranking_factor_store import open_ranking_factor_store
 from news_db_sync import sync_event_cache_to_agent_db
 from news_features import add_news_event_features
-from pipelines.daily_update_pipeline import run_daily_update_pipeline
-from pipelines.schemas import PipelineContext
 from portfolio.paper_market_data import merge_paper_market_ohlc
 from ranking_runtime import (
     ACTIVE_MODEL_BACKEND,
     ACTIVE_MODEL_NAME,
     ACTIVE_MODEL_VERSION,
     generate_active_ranking,
+    prepare_active_ranking_factors,
 )
 from ranking_runtime.tushare_features import refresh_ranker_features_for_date, summarize_feature_refresh_failure
 from universe import get_stock_pool
@@ -47,13 +47,14 @@ FETCH_RECENT_TRADE_DAYS = 10
 DEFAULT_EXTERNAL_MODEL_BACKEND = ACTIVE_MODEL_BACKEND
 
 
-def _persist_runtime_ranking(ranking: pd.DataFrame) -> int:
+def _persist_runtime_ranking(ranking: pd.DataFrame, *, connection=None) -> int:
     records = ranking.where(pd.notna(ranking), None).to_dict(orient="records")
     db_path = os.environ.get("STOCK_AGENT_DB_PATH") or None
     persisted = PredictionRepository(db_path).replace_snapshot(
         records,
         source_kind="ranking",
         exclusive_scope=True,
+        connection=connection,
     )
     if len(persisted) != len(records):
         raise RuntimeError(
@@ -216,7 +217,7 @@ def prepare_incremental_ranking_data(token: str, *, signal_date: str,
     from core.market_scope import require_personal_market_download
     from core.user_scope import owned_path
     from database.alpha158_store import Alpha158Store
-    from factor_history_stream import sync_factor_history_streamed, iter_stock_history
+    from factor_history_stream import sync_factor_history_streamed
     from factor_storage import refresh_alpha158_stocks
 
     require_personal_market_download()
@@ -227,9 +228,9 @@ def prepare_incremental_ranking_data(token: str, *, signal_date: str,
         as_of=signal_date, raw_path=raw_path,
         source_paths=[owned_path(TRAIN_RAW_DATA_PATH), owned_path(RAW_DATA_PATH)],
         fetcher=fetch_stock_pool_recent_daily_fast, normalize=normalize_raw_data,
-        merge=merge_raw_data, fetch_workers=fetch_workers,
+        merge=merge_raw_data, fetch_workers=fetch_workers, indexed=True,
     )
-    alpha_stats = refresh_alpha158_stocks(iter_stock_history(raw_path), as_of=signal_date)
+    alpha_stats = refresh_alpha158_stocks(raw_path, as_of=signal_date)
     alpha_stats['history_refresh'] = history_stats
     context = Alpha158Store().read_market_context(signal_date=signal_date, stock_codes=list(stock_pool))
     if context.empty:
@@ -301,12 +302,13 @@ def active_ranker_daily_update(
     )
     if not feature_refresh.get("ready"):
         raise RuntimeError(summarize_feature_refresh_failure(feature_refresh))
-    ranking, ranking_report = generate_active_ranking(
-        signal_date=signal_date,
-        prediction_date=prediction_date,
-        feature_data=feature_data,
-    )
-    persisted_count = _persist_runtime_ranking(ranking)
+    with open_ranking_factor_store() as store:
+        prepare_active_ranking_factors(signal_date=signal_date, store=store)
+        ranking, ranking_report = generate_active_ranking(
+            signal_date=signal_date, prediction_date=prediction_date,
+            feature_data=feature_data, factor_store=store,
+        )
+        persisted_count = _persist_runtime_ranking(ranking, connection=store.conn)
     ranking.to_csv(RANKING_LATEST_PATH, index=False, encoding="utf-8-sig")
     date_text = signal_date.replace("-", "")[:8]
     dated_path = os.path.join(OUTPUT_DIR, f"ranking_{date_text}_{ACTIVE_MODEL_NAME}.csv")
@@ -356,6 +358,9 @@ def run_post_prediction_ai_adjustment(
     paper_trading_enabled: bool = False,
     dry_run: bool = False,
 ):
+    from pipelines.daily_update_pipeline import run_daily_update_pipeline
+    from pipelines.schemas import PipelineContext
+
     context = PipelineContext(
         user_id=user_id,
         trade_date="latest",

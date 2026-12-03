@@ -161,16 +161,19 @@ class _Writer:
         from psycopg import sql
         self.conn, self.table, self.state, self.as_of = conn, table, state, as_of
         self.cutoff, self.version, self.written = retention_cutoff(as_of), feature_version(), 0
-        previous = conn.execute(sql.SQL('SELECT MAX(latest_signal_date) AS d FROM {}').format(state)).fetchone()['d']
-        if previous is not None and as_of < previous:
+        watermarks = conn.execute(sql.SQL('''SELECT MAX(latest_signal_date) AS latest,
+            MAX(latest_signal_date) FILTER (WHERE feature_version=%s) AS active FROM {}''').format(state),
+            (self.version,)).fetchone()
+        self.previous_signal = watermarks['active']
+        if watermarks['latest'] is not None and as_of < watermarks['latest']:
             raise ValueError('alpha158_stale_signal_date')
         conn.execute(sql.SQL('CREATE TEMP TABLE alpha158_stage (LIKE {} INCLUDING DEFAULTS) ON COMMIT DROP').format(table))
 
-    def fingerprints(self, code: str) -> dict:
+    def fingerprints(self, code: str, *, since=None) -> dict:
         from psycopg import sql
         rows = self.conn.execute(sql.SQL('''SELECT trade_date, input_hash FROM {}
             WHERE feature_version=%s AND stock_code=%s AND trade_date BETWEEN %s AND %s''').format(self.table),
-            (self.version, code, self.cutoff, self.as_of)).fetchall()
+            (self.version, code, max(self.cutoff, since) if since else self.cutoff, self.as_of)).fetchall()
         return {row['trade_date']: row['input_hash'] for row in rows}
 
     def stage(self, features: pd.DataFrame, hashes: dict) -> None:

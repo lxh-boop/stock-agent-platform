@@ -6,6 +6,8 @@ from typing import Any, Sequence
 import numpy as np
 import pandas as pd
 
+from core.tushare_cache import read_partition_window, source_exists, trade_dates, uses_partitions
+
 
 def _keys(frame: pd.DataFrame) -> None:
     frame["code"] = frame["ts_code"].astype(str).str.split(".").str[0].str.zfill(6)
@@ -32,17 +34,41 @@ def _rolling(
     return getattr(values, statistic)().reset_index(level=0, drop=True).reindex(frame.index)
 
 
-def _date_slice(
-    frame: pd.DataFrame,
-    *,
+def _source_rows(
+    path: Path,
     source_start_date: str | None,
     source_end_date: str | None,
+    columns: list[str] | None = None,
 ) -> pd.DataFrame:
-    if source_start_date:
-        frame = frame[frame["date"].ge(pd.Timestamp(source_start_date))]
-    if source_end_date:
-        frame = frame[frame["date"].le(pd.Timestamp(source_end_date))]
-    return frame.copy()
+    dtype = {"trade_date": str, "ts_code": str}
+    if uses_partitions(path):
+        return read_partition_window(
+            path, start_date=source_start_date, end_date=source_end_date,
+            usecols=columns, dtype=dtype,
+        )
+    if source_start_date is None and source_end_date is None:
+        return pd.read_csv(path, dtype=dtype, usecols=columns)
+
+    # A legacy release stores one CSV per feed. Retain only the requested rows.
+    selected = []
+    with pd.read_csv(path, dtype=dtype, usecols=columns, chunksize=16000) as reader:
+        for chunk in reader:
+            dates = pd.to_datetime(chunk["trade_date"], format="%Y%m%d", errors="coerce")
+            mask = dates.notna()
+            if source_start_date:
+                mask &= dates.ge(pd.Timestamp(source_start_date))
+            if source_end_date:
+                mask &= dates.le(pd.Timestamp(source_end_date))
+            if mask.any():
+                selected.append(chunk.loc[mask])
+    if selected:
+        return pd.concat(selected, ignore_index=True)
+    return pd.read_csv(path, dtype=dtype, usecols=columns, nrows=0)
+
+
+def _output_rows(frame: pd.DataFrame, output_date: pd.Timestamp | None) -> slice | pd.Index:
+    # All stocks for a date must stay together when calculating percentile ranks.
+    return slice(None) if output_date is None else frame.index[frame["date"].eq(output_date)]
 
 
 def _daily_basic_and_close_features(
@@ -50,7 +76,8 @@ def _daily_basic_and_close_features(
     *,
     source_start_date: str | None = None,
     source_end_date: str | None = None,
-) -> pd.DataFrame:
+    output_date: pd.Timestamp | None = None,
+) -> tuple[pd.DataFrame, pd.Series]:
     raw_columns = [
         "close",
         "turnover_rate",
@@ -63,18 +90,9 @@ def _daily_basic_and_close_features(
         "total_mv",
         "circ_mv",
     ]
-    frame = pd.read_csv(
-        path,
-        dtype={"ts_code": str, "trade_date": str},
-        usecols=["ts_code", "trade_date", *raw_columns],
-    )
+    frame = _source_rows(path, source_start_date, source_end_date, ["ts_code", "trade_date", *raw_columns])
     _keys(frame)
     _numeric(frame, raw_columns)
-    frame = _date_slice(
-        frame,
-        source_start_date=source_start_date,
-        source_end_date=source_end_date,
-    )
     frame = frame.dropna(subset=["date", "code", "close"]).sort_values(
         ["code", "date"], kind="stable"
     )
@@ -86,24 +104,27 @@ def _daily_basic_and_close_features(
         next_close.notna()
     )
 
+    daily_up = frame.groupby("date", sort=True)["label_up_tushare"].mean().shift(1)
+    selected = _output_rows(frame, output_date)
+    output = frame.loc[selected]
     basic = {
-        f"basic_{column}": frame[column].astype("float32") for column in raw_columns[1:]
+        f"basic_{column}": output[column].astype("float32") for column in raw_columns[1:]
     }
-    basic["basic_log_close"] = np.log1p(frame["close"].clip(lower=0.0)).astype(
+    basic["basic_log_close"] = np.log1p(output["close"].clip(lower=0.0)).astype(
         "float32"
     )
-    basic["basic_log_total_mv"] = np.log1p(frame["total_mv"].clip(lower=0.0)).astype(
+    basic["basic_log_total_mv"] = np.log1p(output["total_mv"].clip(lower=0.0)).astype(
         "float32"
     )
-    basic["basic_log_circ_mv"] = np.log1p(frame["circ_mv"].clip(lower=0.0)).astype(
+    basic["basic_log_circ_mv"] = np.log1p(output["circ_mv"].clip(lower=0.0)).astype(
         "float32"
     )
     result = pd.concat(
         [
-            frame.loc[
+            output.loc[
                 :, ["date", "code", "future_1d_ret_tushare", "label_up_tushare"]
             ],
-            pd.DataFrame(basic, index=frame.index),
+            pd.DataFrame(basic, index=output.index),
         ],
         axis=1,
     )
@@ -115,10 +136,10 @@ def _daily_basic_and_close_features(
         )
 
     frame["tech_ret_1"] = grouped["close"].pct_change(fill_method=None)
-    technical: dict[str, pd.Series] = {"tech_ret_1": frame["tech_ret_1"]}
+    technical: dict[str, pd.Series] = {"tech_ret_1": frame.loc[selected, "tech_ret_1"]}
     for horizon in (2, 3, 5, 10, 20, 60, 120, 250):
         technical[f"tech_ret_{horizon}"] = (
-            frame["close"] / grouped["close"].shift(horizon) - 1.0
+            output["close"] / grouped["close"].shift(horizon).loc[selected] - 1.0
         )
     gain = frame["tech_ret_1"].clip(lower=0.0)
     loss = (-frame["tech_ret_1"]).clip(lower=0.0)
@@ -127,34 +148,34 @@ def _daily_basic_and_close_features(
     frame["_up"] = frame["tech_ret_1"].gt(0.0).astype("float32")
     for window in (5, 10, 20, 60, 120, 250):
         minimum = max(3, window // 2)
-        close_mean = _rolling(frame, "close", window, "mean", minimum)
-        close_min = _rolling(frame, "close", window, "min", minimum)
-        close_max = _rolling(frame, "close", window, "max", minimum)
-        technical[f"tech_close_to_ma_{window}"] = frame["close"] / close_mean - 1.0
+        close_mean = _rolling(frame, "close", window, "mean", minimum).loc[selected]
+        close_min = _rolling(frame, "close", window, "min", minimum).loc[selected]
+        close_max = _rolling(frame, "close", window, "max", minimum).loc[selected]
+        technical[f"tech_close_to_ma_{window}"] = output["close"] / close_mean - 1.0
         technical[f"tech_volatility_{window}"] = _rolling(
             frame, "tech_ret_1", window, "std", minimum
-        )
+        ).loc[selected]
         technical[f"tech_mean_return_{window}"] = _rolling(
             frame, "tech_ret_1", window, "mean", minimum
-        )
+        ).loc[selected]
         technical[f"tech_up_rate_{window}"] = _rolling(
             frame, "_up", window, "mean", minimum
-        )
-        technical[f"tech_drawdown_{window}"] = frame["close"] / close_max - 1.0
+        ).loc[selected]
+        technical[f"tech_drawdown_{window}"] = output["close"] / close_max - 1.0
         technical[f"tech_close_position_{window}"] = (
-            (frame["close"] - close_min) / (close_max - close_min).replace(0.0, np.nan)
+            (output["close"] - close_min) / (close_max - close_min).replace(0.0, np.nan)
         )
-        turnover_mean = _rolling(frame, "turnover_rate", window, "mean", minimum)
+        turnover_mean = _rolling(frame, "turnover_rate", window, "mean", minimum).loc[selected]
         technical[f"tech_turnover_ratio_{window}"] = (
-            frame["turnover_rate"] / turnover_mean.replace(0.0, np.nan)
+            output["turnover_rate"] / turnover_mean.replace(0.0, np.nan)
         )
     for window in (6, 12, 24):
-        gain_mean = _rolling(frame, "_gain", window, "mean", max(3, window // 2))
-        loss_mean = _rolling(frame, "_loss", window, "mean", max(3, window // 2))
+        gain_mean = _rolling(frame, "_gain", window, "mean", max(3, window // 2)).loc[selected]
+        loss_mean = _rolling(frame, "_loss", window, "mean", max(3, window // 2)).loc[selected]
         relative_strength = gain_mean / loss_mean.replace(0.0, np.nan)
         technical[f"tech_rsi_{window}"] = 1.0 - 1.0 / (1.0 + relative_strength)
 
-    technical_frame = pd.DataFrame(technical, index=frame.index).replace(
+    technical_frame = pd.DataFrame(technical, index=output.index).replace(
         [np.inf, -np.inf], np.nan
     )
     technical_frame = technical_frame.astype("float32")
@@ -175,11 +196,11 @@ def _daily_basic_and_close_features(
     ]
     for column in rank_columns:
         technical_frame[f"cross_pct_{column}"] = (
-            technical_frame.groupby(frame["date"], sort=False)[column]
+            technical_frame.groupby(output["date"], sort=False)[column]
             .rank(pct=True, method="average")
             .astype("float32")
         )
-    return pd.concat([result, technical_frame], axis=1)
+    return pd.concat([result, technical_frame], axis=1), daily_up
 
 
 def _moneyflow_features(
@@ -187,6 +208,7 @@ def _moneyflow_features(
     *,
     source_start_date: str | None = None,
     source_end_date: str | None = None,
+    output_date: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     amounts = [
         "buy_sm_amount",
@@ -199,18 +221,9 @@ def _moneyflow_features(
         "sell_elg_amount",
         "net_mf_amount",
     ]
-    frame = pd.read_csv(
-        path,
-        dtype={"ts_code": str, "trade_date": str},
-        usecols=["ts_code", "trade_date", *amounts],
-    )
+    frame = _source_rows(path, source_start_date, source_end_date, ["ts_code", "trade_date", *amounts])
     _keys(frame)
     _numeric(frame, amounts)
-    frame = _date_slice(
-        frame,
-        source_start_date=source_start_date,
-        source_end_date=source_end_date,
-    )
     frame = frame.dropna(subset=["date", "code"]).sort_values(
         ["code", "date"], kind="stable"
     ).drop_duplicates(["date", "code"], keep="last").reset_index(drop=True)
@@ -236,17 +249,19 @@ def _moneyflow_features(
         "flow_retail_ratio",
         "flow_medium_ratio",
     ]
+    selected = _output_rows(frame, output_date)
+    output = frame.loc[selected]
     additions: dict[str, pd.Series] = {}
     for column in ratio_columns:
         for window in (5, 20, 60):
             additions[f"{column}_mean_{window}"] = _rolling(
                 frame, column, window, "mean", max(3, window // 2)
-            )
-        additions[f"cross_pct_{column}"] = frame.groupby("date", sort=False)[
+            ).loc[selected]
+        additions[f"cross_pct_{column}"] = output.groupby("date", sort=False)[
             column
         ].rank(pct=True, method="average")
     values = pd.concat(
-        [frame.loc[:, ["date", "code", *ratio_columns]], pd.DataFrame(additions)], axis=1
+        [output.loc[:, ["date", "code", *ratio_columns]], pd.DataFrame(additions)], axis=1
     )
     for column in values.columns[2:]:
         values[column] = values[column].astype("float32")
@@ -258,20 +273,12 @@ def _margin_features(
     *,
     source_start_date: str | None = None,
     source_end_date: str | None = None,
+    output_date: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     columns = ["rzye", "rqye", "rzmre", "rqyl", "rzche", "rqchl", "rqmcl", "rzrqye"]
-    frame = pd.read_csv(
-        path,
-        dtype={"ts_code": str, "trade_date": str},
-        usecols=["ts_code", "trade_date", *columns],
-    )
+    frame = _source_rows(path, source_start_date, source_end_date, ["ts_code", "trade_date", *columns])
     _keys(frame)
     _numeric(frame, columns)
-    frame = _date_slice(
-        frame,
-        source_start_date=source_start_date,
-        source_end_date=source_end_date,
-    )
     frame = frame.dropna(subset=["date", "code"]).sort_values(
         ["code", "date"], kind="stable"
     ).drop_duplicates(["date", "code"], keep="last").reset_index(drop=True)
@@ -293,18 +300,20 @@ def _margin_features(
         "margin_financing_balance_change",
         "margin_short_balance_change",
     ]
+    selected = _output_rows(frame, output_date)
+    output = frame.loc[selected]
     additions: dict[str, pd.Series] = {}
     for column in ratio_columns:
         for window in (5, 20):
             additions[f"{column}_mean_{window}"] = _rolling(
                 frame, column, window, "mean", max(3, window // 2)
-            )
-        additions[f"cross_pct_{column}"] = frame.groupby("date", sort=False)[
+            ).loc[selected]
+        additions[f"cross_pct_{column}"] = output.groupby("date", sort=False)[
             column
         ].rank(pct=True, method="average")
     values = pd.concat(
         [
-            frame.loc[:, ["date", "code", "margin_total_log", *ratio_columns]],
+            output.loc[:, ["date", "code", "margin_total_log", *ratio_columns]],
             pd.DataFrame(additions),
         ],
         axis=1,
@@ -320,15 +329,11 @@ def _index_features(
     *,
     source_start_date: str | None = None,
     source_end_date: str | None = None,
+    output_date: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
-    frame = pd.read_csv(path, dtype={"ts_code": str, "trade_date": str})
+    frame = _source_rows(path, source_start_date, source_end_date)
     _keys(frame)
     _numeric(frame, ["pct_chg", "vol", "amount"])
-    frame = _date_slice(
-        frame,
-        source_start_date=source_start_date,
-        source_end_date=source_end_date,
-    )
     frame["index_code"] = frame["ts_code"].str.split(".").str[0]
     wide = frame.pivot(index="date", columns="index_code", values=["pct_chg", "vol", "amount"])
     wide.columns = [f"market_index_{code}_{metric}" for metric, code in wide.columns]
@@ -351,7 +356,7 @@ def _index_features(
     result = pd.concat([wide, pd.DataFrame(additions)], axis=1)
     for column in result.columns[1:]:
         result[column] = pd.to_numeric(result[column], errors="coerce").astype("float32")
-    return result
+    return result.loc[_output_rows(result, output_date)]
 
 
 def _hsgt_features(
@@ -359,14 +364,10 @@ def _hsgt_features(
     *,
     source_start_date: str | None = None,
     source_end_date: str | None = None,
+    output_date: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
-    frame = pd.read_csv(path, dtype={"trade_date": str})
+    frame = _source_rows(path, source_start_date, source_end_date)
     frame["date"] = pd.to_datetime(frame["trade_date"], format="%Y%m%d", errors="coerce")
-    frame = _date_slice(
-        frame,
-        source_start_date=source_start_date,
-        source_end_date=source_end_date,
-    )
     columns = [value for value in ("hgt", "sgt", "north_money", "south_money") if value in frame]
     _numeric(frame, columns)
     frame = frame.sort_values("date").reset_index(drop=True)
@@ -380,7 +381,7 @@ def _hsgt_features(
     result = pd.concat([frame.loc[:, ["date"]], pd.DataFrame(additions)], axis=1)
     for column in result.columns[1:]:
         result[column] = result[column].astype("float32")
-    return result
+    return result.loc[_output_rows(result, output_date)]
 
 
 def build_tushare_panel(
@@ -396,13 +397,9 @@ def build_tushare_panel(
     source_end_date: str | None = None
     if source_lookback_trading_days is not None:
         lookback = max(251, int(source_lookback_trading_days))
-        dates = pd.read_csv(
-            directory / "daily_basic.csv",
-            usecols=["trade_date"],
-            dtype={"trade_date": str},
-        )["trade_date"]
         dates = pd.to_datetime(
-            dates.astype(str).str[:8], format="%Y%m%d", errors="coerce"
+            pd.Series(sorted(trade_dates(directory / "daily_basic.csv")), dtype=str),
+            format="%Y%m%d", errors="coerce",
         ).dropna()
         dates = dates[dates.le(pd.Timestamp(end_date))].drop_duplicates().sort_values()
         if dates.empty:
@@ -413,8 +410,9 @@ def build_tushare_panel(
     source_range = {
         "source_start_date": source_start_date,
         "source_end_date": source_end_date,
+        "output_date": pd.Timestamp(start_date) if start_date == end_date else None,
     }
-    frame = _daily_basic_and_close_features(
+    frame, daily_up = _daily_basic_and_close_features(
         directory / "daily_basic.csv", **source_range
     )
     frame = frame.merge(
@@ -423,7 +421,7 @@ def build_tushare_panel(
         how="left",
     )
     margin_path = directory / "margin_detail.csv"
-    if margin_path.exists():
+    if source_exists(margin_path):
         frame = frame.merge(
             _margin_features(margin_path, **source_range),
             on=["date", "code"],
@@ -435,13 +433,12 @@ def build_tushare_panel(
         how="left",
     )
     hsgt_path = directory / "moneyflow_hsgt.csv"
-    if hsgt_path.exists():
+    if source_exists(hsgt_path):
         frame = frame.merge(
             _hsgt_features(hsgt_path, **source_range), on="date", how="left"
         )
     frame = frame.sort_values(["date", "code"], kind="stable").reset_index(drop=True)
 
-    daily_up = frame.groupby("date", sort=True)["label_up_tushare"].mean().shift(1)
     state: dict[str, pd.Series] = {}
     for window in (5, 20, 60):
         known = daily_up.rolling(window, min_periods=max(3, window // 2)).mean()

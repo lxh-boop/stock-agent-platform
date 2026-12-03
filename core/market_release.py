@@ -47,3 +47,14 @@ def published_path(root: Path, relative: Path) -> Path:
     if state is None:
         return root / relative
     return release_directory(root, state["generation"]) / relative
+
+
+def ranking_feature_directory(value: str | Path) -> Path:
+    """Pin the default reader to the committed source, including maintenance CLI calls."""
+    from config import ACTIVE_RANKING_FEATURE_DIR
+    from core.market_scope import shared_data_root, shared_market_enabled
+    from core.user_scope import owned_path
+
+    if Path(value) == Path(ACTIVE_RANKING_FEATURE_DIR) and shared_market_enabled():
+        return published_path(shared_data_root(), FEATURES)
+    return owned_path(value)

@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 from psycopg import sql
 
+from core import tushare_cache
 from core.alpha158_contract import as_date
 from core.market_release import (
     FEATURES,
@@ -35,6 +36,7 @@ from core.user_scope import current_owner
 from database.alpha158_store import _Writer, read_market_context_rows
 from database.connection import get_connection
 from database.postgres_config import PostgresSettings
+from database.ranking_factor_store import RankingFactorStore
 
 _WRITE_TABLES = ("market_data_daily", "alpha158_daily", "alpha158_state", "model_prediction")
 _FEATURE_FILES = (
@@ -109,13 +111,22 @@ def prepare_stage(root: Path, published: Path, signal: str, source: str):
     if stage.is_symlink():
         raise PublicationError("invalid_shared_release_directory")
     stage.mkdir(exist_ok=True)
-    for relative in (RAW, RAW.with_suffix(".alpha158-coverage.json"), PAPER, POOL):
+    for relative in (RAW, RAW.with_suffix(".alpha158-coverage.json"), RAW.with_suffix(".offsets.sqlite3"), PAPER, POOL):
         _seed(published / relative, stage / relative)
     for name in _FEATURE_FILES:
         relative = FEATURES / name
-        _seed(published / relative, stage / relative)
-        if published == root:
-            _seed(Path("data") / relative, stage / relative)
+        original = published / relative
+        target = stage / relative
+        if name == "stock_basic.csv":
+            _seed(original, target)
+            if published == root:
+                _seed(Path("data") / relative, target)
+            continue
+        if target.is_file():  # Resume a pending generation created by the CSV-only writer.
+            original = target
+        elif published == root and not tushare_cache.source_exists(original):
+            original = Path("data") / relative
+        tushare_cache.seed_partitions(original, target)
     return stage
 
 
@@ -161,6 +172,7 @@ def _download(root, stage, signal, token, pro):
     from factor_history_stream import sync_factor_history_streamed
     from portfolio.paper_market_data import merge_paper_market_ohlc
     from ranking_runtime.tushare_features import (
+        _target_codes,
         refresh_ranker_features_for_date,
         summarize_feature_refresh_failure,
     )
@@ -188,6 +200,7 @@ def _download(root, stage, signal, token, pro):
         normalize=normalize_raw_data,
         merge=merge_raw_data,
         fetch_workers=1,
+        indexed=True,
     )
     target = signal.replace("-", "")
     # Independently check the daily (OHLC) response against daily_basic, a separate
@@ -207,11 +220,7 @@ def _download(root, stage, signal, token, pro):
     # A cached trading date alone is insufficient: a partially returned cross-section
     # would otherwise be marked ready by the historic feature cache.
     for name in ("daily_basic.csv", "moneyflow.csv"):
-        available = set()
-        for part in pd.read_csv(
-            feature_dir / name, usecols=["trade_date", "ts_code"], dtype=str, chunksize=32000
-        ):
-            available.update(part.loc[part["trade_date"].eq(target), "ts_code"].str[:6])
+        available = _target_codes(feature_dir / name, target)
         missing = prices - available
         if missing:
             raise PublicationError(f"target_feature_incomplete:{name}:{len(missing)}")
@@ -246,20 +255,29 @@ class _ReleaseFactorStore:
 
 def _quotes_and_histories(conn, schema, path, signal):
     """Stream one stock into the database and factor calculator together."""
-    from factor_history_stream import iter_stock_history
+    from core.alpha158_contract import feature_version
+    from factor_storage import StockQuoteWindow
+    from raw_history_index import quote_windows
 
     table = sql.Identifier(schema, "market_data_daily")
     latest = conn.execute(sql.SQL("SELECT max(trade_date) AS d FROM {}").format(table)).fetchone()["d"]
     if latest and as_date(latest) > as_date(signal):
         raise PublicationError("market_prices_ahead_of_target")
-    cutoff = min(as_date(latest), as_date(signal) - timedelta(days=30)) if latest else date.min
+    state = conn.execute(
+        sql.SQL("SELECT latest_signal_date FROM {} WHERE feature_version=%s").format(sql.Identifier(schema, "alpha158_state")),
+        (feature_version(),),
+    ).fetchone()
     conn.execute(
         sql.SQL("CREATE TEMP TABLE shared_quote_stage (LIKE {} INCLUDING DEFAULTS) ON COMMIT DROP").format(
             table
         )
     )
     columns = "trade_date,stock_code,open,high,low,close,volume,amount,return_1d,turnover_rate"
-    for group in iter_stock_history(path):
+    previous_signal = state['latest_signal_date'] if state and str(state['latest_signal_date']) == str(latest) else None
+    for group, change in quote_windows(path, signal, previous_signal):
+        # Pool changes and long gaps can introduce quotes far behind the last
+        # release. Reconcile the snapshot when no trusted change index exists.
+        cutoff = change or date.min
         frame = group.loc[
             group["date"].astype(str).ge(cutoff.isoformat()),
             ["date", "code", "open", "high", "low", "close", "volume", "amount", "pct_chg", "turnover"],
@@ -270,15 +288,17 @@ def _quotes_and_histories(conn, schema, path, signal):
             with conn.cursor().copy(f"COPY shared_quote_stage ({columns}) FROM STDIN") as sink:
                 for row in frame.itertuples(index=False, name=None):
                     sink.write_row(row)
-        yield group
-    assignments = sql.SQL(", ").join(
-        sql.SQL("{0}=EXCLUDED.{0}").format(sql.Identifier(c)) for c in columns.split(",")[2:]
-    )
+        yield StockQuoteWindow(group, change) if change else group
+    fields = list(map(sql.Identifier, columns.split(",")[2:]))
+    assignments = sql.SQL(", ").join(sql.SQL("{0}=EXCLUDED.{0}").format(c) for c in fields)
+    previous = sql.SQL(", ").join(sql.SQL("published.{}").format(c) for c in fields)
+    incoming = sql.SQL(", ").join(sql.SQL("EXCLUDED.{}").format(c) for c in fields)
     conn.execute(
         sql.SQL(
-            "INSERT INTO {} ({}) SELECT {} FROM shared_quote_stage WHERE true "
-            "ON CONFLICT (trade_date,stock_code) DO UPDATE SET {}, updated_at=CURRENT_TIMESTAMP"
-        ).format(table, sql.SQL(columns), sql.SQL(columns), assignments)
+            "INSERT INTO {} AS published ({}) SELECT {} FROM shared_quote_stage WHERE true "
+            "ON CONFLICT (trade_date,stock_code) DO UPDATE SET {}, updated_at=CURRENT_TIMESTAMP "
+            "WHERE ({}) IS DISTINCT FROM ({})"
+        ).format(table, sql.SQL(columns), sql.SQL(columns), assignments, previous, incoming)
     )
 
 
@@ -337,7 +357,7 @@ def _normalize_legacy_dates(conn, source):
 def _commit_rows(conn, source, root, stage, prices, signal, prediction, generation):
     from database.repositories import PredictionRepository
     from factor_storage import refresh_alpha158_stocks
-    from ranking_runtime import generate_active_ranking
+    from ranking_runtime import generate_active_ranking, prepare_active_ranking_factors
 
     store = _ReleaseFactorStore(conn, source)
     stats = refresh_alpha158_stocks(
@@ -346,12 +366,17 @@ def _commit_rows(conn, source, root, stage, prices, signal, prediction, generati
     context = read_market_context_rows(conn, store.table, signal, sorted(prices))
     if set(context["code"]) != prices:
         raise PublicationError("target_alpha158_context_incomplete")
+    factor_store = RankingFactorStore(conn, source)
+    factor_rows = prepare_active_ranking_factors(
+        signal_date=signal, store=factor_store, feature_dir=stage / FEATURES, candidate_codes=prices,
+    )
     ranking, report = generate_active_ranking(
         signal_date=signal,
         prediction_date=prediction,
         feature_data=context,
         feature_dir=stage / FEATURES,
         candidate_codes=prices,
+        factor_store=factor_store,
     )
     _validate_ranking(ranking, report, prices=prices, signal=signal, prediction=prediction)
     # Only replace the target date. Prior reports and rankings remain intact.
@@ -387,8 +412,41 @@ def _commit_rows(conn, source, root, stage, prices, signal, prediction, generati
         "signal_date": signal,
         "prediction_date": prediction,
         "ranking_rows": len(rows),
+        "model_factor_rows": factor_rows,
         "factors_recalculated": stats["calculated_rows"],
     }
+
+
+def _ensure_published_factors(conn, source, published, signal):
+    """Upgrade a pre-materialization release without rewriting its published ranking."""
+    from ranking_runtime import ACTIVE_MODEL_NAME, generate_active_ranking, prepare_active_ranking_factors
+    from ranking_runtime.settings import load_active_model_manifest, ranking_feature_contract
+
+    store = RankingFactorStore(conn, source)
+    contract = ranking_feature_contract(load_active_model_manifest())
+    result = {"status": "already_published", "signal_date": signal}
+    if store.has_day(signal, contract):
+        return result
+    with conn.transaction():
+        existing = conn.execute(sql.SQL("""SELECT stock_code, pred_score, pred_rank, prediction_for_date
+            FROM {} WHERE trade_date=%s AND source_kind='ranking' AND model_name=%s""").format(
+                sql.Identifier(source, "model_prediction")), (signal, ACTIVE_MODEL_NAME)).fetchall()
+        targets = {r["prediction_for_date"] for r in existing}
+        if len(targets) != 1:
+            raise PublicationError("published_ranking_unavailable_for_factor_upgrade")
+        prediction = targets.pop()
+        codes = {r["stock_code"] for r in existing}
+        settings = {"signal_date": signal, "feature_dir": published / FEATURES, "candidate_codes": codes}
+        count = prepare_active_ranking_factors(store=store, **settings)
+        context = read_market_context_rows(conn, sql.Identifier(source, "alpha158_daily"), signal, sorted(codes))
+        ranking, report = generate_active_ranking(
+            prediction_date=prediction, feature_data=context, factor_store=store, **settings,
+        )
+        _validate_ranking(ranking, report, prices=codes, signal=signal, prediction=prediction)
+        old = {r["stock_code"]: (r["pred_score"], r["pred_rank"]) for r in existing}
+        if any(old[r.code] != (r.model_score, r.rank) for r in ranking.itertuples()):
+            raise PublicationError("stored_factors_change_published_ranking")
+    return {**result, "model_factor_rows": count, "existing_ranking_verified": True}
 
 
 def _seal_files(stage: Path, destination: Path) -> None:
@@ -453,7 +511,8 @@ def publish(*, trade_date: str | None = None, check: bool = False) -> dict:
                 ),
                 "pool_seed_present": (published / POOL).is_file(),
                 "feature_seed_present": any(
-                    (base / FEATURES / "daily_basic.csv").is_file() for base in (published, Path("data"))
+                    tushare_cache.source_exists(base / FEATURES / "daily_basic.csv")
+                    for base in (published, Path("data"))
                 ),
                 "model_ready": bool(validate_active_model_assets().get("ready")),
                 "last_managed_signal_date": str(state["signal_date"]) if state else None,
@@ -470,7 +529,7 @@ def publish(*, trade_date: str | None = None, check: bool = False) -> dict:
         if trade_date is not None and trade_date != signal:
             raise PublicationError("requested_date_is_not_latest_ready_trading_date")
         if state and state["signal_date"] == as_date(signal):
-            return {"status": "already_published", "signal_date": signal}
+            return _ensure_published_factors(conn, source, published, signal)
         if state and state["signal_date"] > as_date(signal):
             raise PublicationError("publication_date_would_regress")
         stage = prepare_stage(root, published, signal, source)

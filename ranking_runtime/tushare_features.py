@@ -5,6 +5,7 @@ from core.user_scope import owned_path
 import os
 import time
 from datetime import timedelta
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from requests.exceptions import ConnectionError as RequestsConnectionError, Time
 
 from config import ACTIVE_RANKING_FEATURE_DIR
 from core.tushare_feature_contract import RANKER_INDEX_CODES
+from core import tushare_cache
 from data_tushare import init_tushare_pro, to_ts_code
 
 
@@ -86,6 +88,8 @@ def _has_date(path: Path, trade_date: str) -> bool:
 
 
 def _upsert(path: Path, current: pd.DataFrame, keys: list[str]) -> int:
+    if tushare_cache.uses_partitions(path):
+        return tushare_cache.upsert_partitions(path, current, keys)
     existing = _read(path)
     combined = pd.concat([existing, current], ignore_index=True, sort=False)
     if combined.empty:
@@ -101,6 +105,8 @@ def _upsert(path: Path, current: pd.DataFrame, keys: list[str]) -> int:
 
 def _model_universe(feature_dir: Path, current_codes: set[str]) -> set[str]:
     path = feature_dir / "daily_basic.csv"
+    if tushare_cache.uses_partitions(path):
+        return tushare_cache.cached_codes(path) | {to_ts_code(code) for code in current_codes}
     if not path.exists():
         return {to_ts_code(code) for code in current_codes}
     try:
@@ -115,6 +121,8 @@ def _model_universe(feature_dir: Path, current_codes: set[str]) -> set[str]:
 
 
 def _cached_dates(path: Path) -> set[str]:
+    if tushare_cache.uses_partitions(path):
+        return tushare_cache.trade_dates(path)
     if not path.exists() or path.stat().st_size == 0:
         return set()
     try:
@@ -122,6 +130,20 @@ def _cached_dates(path: Path) -> set[str]:
     except Exception:
         return set()
     return set(values.dropna().astype(str).str[:8])
+
+
+def _target_codes(path: Path, target: str) -> set[str]:
+    if tushare_cache.uses_partitions(path):
+        if not tushare_cache.source_exists(path):
+            return set()
+        rows = tushare_cache.read_partition_window(path, start_date=target, end_date=target,
+                                                   usecols=["ts_code"], dtype=str)
+        return set(rows["ts_code"].str[:6])
+    seen = set()
+    with pd.read_csv(path, usecols=["trade_date", "ts_code"], dtype=str, chunksize=32_000) as chunks:
+        for part in chunks:
+            seen.update(part.loc[part["trade_date"].eq(target), "ts_code"].str[:6])
+    return seen
 
 
 def _fetch_missing_dates(
@@ -138,9 +160,7 @@ def _fetch_missing_dates(
     cached = _cached_dates(path)
     if required_target_codes and trade_dates[-1] in cached:
         target = trade_dates[-1]
-        seen = set()
-        for part in pd.read_csv(path, usecols=["trade_date", "ts_code"], dtype=str, chunksize=32000):
-            seen.update(part.loc[part["trade_date"].eq(target), "ts_code"].str[:6])
+        seen = _target_codes(path, target)
         if not required_target_codes.issubset(seen):
             cached.discard(target)  # a date stamp on a partial response must not suppress a retry
     missing = [trade_date for trade_date in trade_dates if trade_date not in cached]
@@ -152,31 +172,28 @@ def _fetch_missing_dates(
             "unresolved_dates": [],
         }
         return
-    frames: list[pd.DataFrame] = []
     errors: list[dict[str, str]] = []
     returned_dates: set[str] = set()
-    for trade_date in missing:
-        try:
-            frame = fetch(trade_date)
-            frame = pd.DataFrame() if frame is None else pd.DataFrame(frame)
-            if frame.empty:
-                continue
-            frames.append(frame)
-            if "trade_date" in frame:
-                returned_dates.update(
-                    frame["trade_date"].dropna().astype(str).str[:8]
+    written = 0
+    partitioned = tushare_cache.uses_partitions(path)
+    for _, days in groupby(missing, key=lambda day: day[:6] if partitioned else None):
+        frames = []
+        for trade_date in days:
+            try:
+                response = fetch(trade_date)
+                frame = pd.DataFrame(response)
+                if frame.empty:
+                    continue
+                frames.append(frame)
+                if "trade_date" in frame:
+                    returned_dates.update(frame["trade_date"].dropna().astype(str).str[:8])
+            except Exception as exc:
+                errors.append(
+                    {"trade_date": trade_date, "error_type": type(exc).__name__,
+                     "error_category": _request_error_category(exc)}
                 )
-        except Exception as exc:
-            errors.append(
-                {"trade_date": trade_date, "error_type": type(exc).__name__,
-                 "error_category": _request_error_category(exc)}
-            )
-    combined = (
-        pd.concat(frames, ignore_index=True, sort=False)
-        if frames
-        else pd.DataFrame()
-    )
-    written = _upsert(path, combined, keys) if not combined.empty else 0
+        if frames:
+            written += _upsert(path, pd.concat(frames, ignore_index=True, sort=False), keys)
     unresolved = [date for date in missing if date not in returned_dates]
     report["endpoints"][name] = {
         "cached": False,
@@ -193,7 +210,14 @@ def _fetch_missing_dates(
 
 def _fetch_missing_index_dates(*, pro: Any, path: Path, trade_dates: list[str], report: dict[str, Any]) -> None:
     """Fetch each index by bounded date range, retaining successful ranges for retries."""
-    cached = _read(path)
+    if tushare_cache.uses_partitions(path):
+        cached = (
+            tushare_cache.read_partition_window(path, start_date=trade_dates[0], end_date=trade_dates[-1],
+                                               usecols=["trade_date", "ts_code"], dtype=str)
+            if tushare_cache.source_exists(path) else pd.DataFrame()
+        )
+    else:
+        cached = _read(path)
     pairs = set() if cached.empty else set(zip(cached["ts_code"].astype(str), cached["trade_date"].astype(str)))
     missing_dates = [day for day in trade_dates if any((code, day) not in pairs for code in INDEX_CODES)]
     errors: list[dict[str, str]] = []

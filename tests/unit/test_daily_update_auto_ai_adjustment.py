@@ -19,7 +19,7 @@ def test_daily_update_postprocess_runs_ai_adjustment(monkeypatch) -> None:
             },
         )
 
-    monkeypatch.setattr("daily_incremental_update.run_daily_update_pipeline", fake_runner)
+    monkeypatch.setattr("pipelines.daily_update_pipeline.run_daily_update_pipeline", fake_runner)
     result = run_post_prediction_ai_adjustment(user_id="u1", top_k=30, paper_trading_enabled=True)
 
     assert captured["context"].user_id == "u1"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from core.user_scope import owned_path
+from core import tushare_cache
+from core.market_release import ranking_feature_directory
 
 from functools import lru_cache
 from pathlib import Path
@@ -15,15 +16,19 @@ def _cached_close_rows(path_text: str, modified_ns: int, trade_date: str) -> tup
     del modified_ns
     compact_date = str(trade_date).replace("-", "")[:8]
     matches: list[pd.DataFrame] = []
-    for chunk in pd.read_csv(
-        path_text,
-        usecols=["ts_code", "trade_date", "close"],
-        dtype={"ts_code": str, "trade_date": str},
-        chunksize=100_000,
-    ):
-        selected = chunk[chunk["trade_date"].astype(str).str[:8].eq(compact_date)]
-        if not selected.empty:
-            matches.append(selected)
+    path = Path(path_text)
+    columns = ["ts_code", "trade_date", "close"]
+    dtypes = {"ts_code": str, "trade_date": str}
+    if tushare_cache.uses_partitions(path):
+        matches.append(tushare_cache.read_partition_window(
+            path, start_date=compact_date, end_date=compact_date, usecols=columns, dtype=dtypes,
+        ))
+    else:
+        with pd.read_csv(path_text, usecols=columns, dtype=dtypes, chunksize=100_000) as chunks:
+            for chunk in chunks:
+                selected = chunk[chunk["trade_date"].astype(str).str[:8].eq(compact_date)]
+                if not selected.empty:
+                    matches.append(selected)
     if not matches:
         return ()
     frame = pd.concat(matches, ignore_index=True)
@@ -38,10 +43,10 @@ def load_ranker_close_for_date(
     *,
     feature_dir: str | Path = ACTIVE_RANKING_FEATURE_DIR,
 ) -> pd.DataFrame:
-    path = owned_path(feature_dir) / "daily_basic.csv"
-    if not path.is_file():
+    path = ranking_feature_directory(feature_dir) / "daily_basic.csv"
+    if not tushare_cache.source_exists(path):
         return pd.DataFrame(columns=["code", "date", "close"])
-    rows = _cached_close_rows(str(path.resolve()), path.stat().st_mtime_ns, str(trade_date))
+    rows = _cached_close_rows(str(path.resolve()), tushare_cache.source_revision(path), str(trade_date))
     if not rows:
         return pd.DataFrame(columns=["code", "date", "close"])
     frame = pd.DataFrame(rows, columns=["code", "close"])

@@ -14,11 +14,19 @@ def generate_active_ranking(*args, **kwargs):
 
     return implementation(*args, **kwargs)
 
+
+def prepare_active_ranking_factors(*args, **kwargs):
+    from .service import prepare_active_ranking_factors as implementation
+
+    return implementation(*args, **kwargs)
+
+
 __all__ = [
     "ACTIVE_MODEL_BACKEND",
     "ACTIVE_MODEL_NAME",
     "ACTIVE_MODEL_VERSION",
     "generate_active_ranking",
+    "prepare_active_ranking_factors",
     "load_active_model_manifest",
     "validate_active_model_assets",
 ]

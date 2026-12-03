@@ -14,12 +14,21 @@ from database.connection import get_connection
 from database.shared_market import install_shared_market_views
 
 
+@pytest.fixture
+def publication_database(isolated_postgres_schema):
+    yield
+    with get_connection(scoped=False) as conn:
+        conn.execute("DROP TABLE IF EXISTS stock_app.shared_market_publication")
+
+
 def test_failed_model_keeps_old_release_then_retry_commits_all_outputs(
-    monkeypatch, tmp_path, isolated_postgres_schema
+    monkeypatch, tmp_path, publication_database
 ):
     import data_tushare
     import ranking_runtime
     from core.market_scope import SHARED_SCHEMA
+    from database.ranking_factor_store import RankingFactorStore
+    from ranking_runtime.settings import load_active_model_manifest, ranking_feature_contract
 
     owner = "publication_fixture"
     source = user_schema(owner)
@@ -81,8 +90,20 @@ def test_failed_model_keeps_old_release_then_retry_commits_all_outputs(
         return {"000001"}
 
     fail = False
+    contract = ranking_feature_contract(load_active_model_manifest())
+    names = ["fixture_price", "optional_feature"]
+
+    def prepare(*, signal_date, store, **kw):
+        daily = pd.DataFrame({"date": [pd.Timestamp(signal_date)], "code": ["000001"],
+                              names[0]: pd.Series([10.125], dtype="float32"), names[1]: [float("nan")]})
+        store.replace_day(signal_date, contract, daily, names, {"end_date": signal_date})
+        return len(daily)
 
     def rank(*, signal_date, prediction_date, **kw):
+        daily, features, audit = kw["factor_store"].read_day(signal_date, contract, names)
+        assert features == names and audit["end_date"] == signal_date
+        assert daily.loc[0, names[0]] == 10.125 and daily[names[0]].dtype == "float32"
+        assert pd.isna(daily.loc[0, names[1]])
         assert kw["candidate_codes"] == {"000001"}
         assert kw["feature_data"].loc[0, "close"] == 10.0
         if fail:
@@ -105,6 +126,8 @@ def test_failed_model_keeps_old_release_then_retry_commits_all_outputs(
         )
 
     monkeypatch.setattr(publication, "_download", download)
+    monkeypatch.setattr(ranking_runtime, "ACTIVE_MODEL_NAME", "fixture")
+    monkeypatch.setattr(ranking_runtime, "prepare_active_ranking_factors", prepare)
     monkeypatch.setattr(ranking_runtime, "generate_active_ranking", rank)
 
     def outputs():
@@ -128,7 +151,13 @@ def test_failed_model_keeps_old_release_then_retry_commits_all_outputs(
     assert publication.publish()["status"] == "published"
     old = outputs()
     assert old[0] == ["2026-11-27"] * 3
+    from config import ACTIVE_RANKING_FEATURE_DIR
+    from core.market_release import FEATURES, ranking_feature_directory, release_directory
+
+    expected_features = release_directory(tmp_path, old[1]) / FEATURES
+    assert ranking_feature_directory(ACTIVE_RANKING_FEATURE_DIR) == expected_features
     with user_scope("reader_a"):
+        assert ranking_feature_directory(ACTIVE_RANKING_FEATURE_DIR) == expected_features
         first = owned_path("data/latest_raw_stock_data.csv")
         assert first == owned_path(tmp_path / RAW)
         assert "2026-11-27" in first.read_text()
@@ -139,6 +168,8 @@ def test_failed_model_keeps_old_release_then_retry_commits_all_outputs(
     fail = True
     with pytest.raises(RuntimeError, match="synthetic_model_failure"):
         publication.publish()
+    with get_connection(scoped=False) as conn:
+        assert not RankingFactorStore(conn, source).has_day("2026-11-30", contract)
     assert outputs() == old
     with user_scope("reader_b"):
         assert owned_path("data/latest_raw_stock_data.csv") == first
@@ -147,6 +178,14 @@ def test_failed_model_keeps_old_release_then_retry_commits_all_outputs(
     fail = False
     assert publication.publish()["status"] == "published"
     assert publication.publish()["status"] == "already_published"
+    # Upgrade an older already-published date in place. Keep the existing release and scores.
+    current = outputs()
+    with get_connection(scoped=False) as conn:
+        store = RankingFactorStore(conn, source)
+        conn.execute(sql.SQL("DELETE FROM {} WHERE signal_date=%s").format(store.days), ("2026-11-30",))
+    assert publication.publish()["existing_ranking_verified"]
+    assert outputs() == current
+    assert "existing_ranking_verified" not in publication.publish()
     assert outputs()[0] == ["2026-11-30"] * 3
     with get_connection(scoped=False) as conn:
         conn.execute(

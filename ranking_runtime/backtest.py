@@ -18,6 +18,7 @@ from config import (
     BACKTEST_TRADES_PATH,
 )
 from stock_ranker.registered_ensemble import RegisteredRankEnsemble
+from core.market_release import ranking_feature_directory
 from stock_ranker.tushare_panel import build_tushare_panel
 
 from .settings import (
@@ -77,11 +78,8 @@ def _stock_names(feature_dir: Path) -> dict[str, str]:
 
 
 def _next_cached_trade_date(feature_dir: Path, end_date: str) -> str:
-    values = pd.read_csv(
-        feature_dir / "daily_basic.csv",
-        usecols=["trade_date"],
-        dtype={"trade_date": str},
-    )["trade_date"]
+    from core.tushare_cache import trade_dates
+    values = pd.Series(sorted(trade_dates(feature_dir / "daily_basic.csv")), dtype=str)
     dates = pd.to_datetime(
         values.astype(str).str[:8],
         format="%Y%m%d",
@@ -170,7 +168,7 @@ def run_registered_ranker_backtest(
     validation = _primary_validation(manifest)
     requested_start = str(start_date or validation.get("start_date") or "2026-01-05")
     requested_end = str(end_date or validation.get("end_date") or "2026-07-30")
-    feature_root = Path(feature_dir)
+    feature_root = ranking_feature_directory(feature_dir)
     label_end = _next_cached_trade_date(feature_root, requested_end)
     ensemble = RegisteredRankEnsemble.from_manifest(manifest, model_dir=model_dir)
     lookback = int((manifest.get("inference") or {}).get("lookback_trading_days") or 400)
