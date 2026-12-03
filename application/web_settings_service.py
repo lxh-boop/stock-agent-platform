@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 import config
 from core.config.secrets import resolve_secret
+from core.market_scope import shared_market_enabled
 from core.llm.profiles import build_model_profile
 from core.llm.runtime_settings import resolve_active_llm_settings
 from local_config import load_local_config, save_local_config
@@ -75,8 +76,9 @@ class WebSettingsApplicationService:
         runtime = resolve_active_llm_settings(local_config=cfg, mode=mode)
         saved_api_credential = bool(self._text(cfg.get("llm_api_key")))
         default_api_credential = self._external_api_credential_configured()
-        saved_tushare = bool(self._text(cfg.get("tushare_token")))
-        default_tushare = self._external_tushare_credential_configured()
+        personal_market = not shared_market_enabled()
+        saved_tushare = personal_market and bool(self._text(cfg.get("tushare_token")))
+        default_tushare = personal_market and self._external_tushare_credential_configured()
 
         api_base_url = self._text(cfg.get("llm_api_base_url")) or self._text(
             os.environ.get(getattr(config, "LLM_BASE_URL_ENV", "LLM_BASE_URL"))

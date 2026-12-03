@@ -131,7 +131,9 @@ Compose 将该目录只读挂载，不挂载源用户的输出、密钥或运行
 
 ### 统一日更（独立维护进程）
 
-在部署主机用维护账号运行。先确认 `deploy/server.env` 已设置现有共享行情目录的绝对路径 `STOCK_SHARED_DATA_HOST_PATH`，管理员开通的数据源能读取行情及生产模型依赖的特征。仅将授权给平台的 Tushare 凭据存放在部署用户的 `~/.config/stock-market/tushare-token`（权限 600 或 400）。自定义位置通过 `STOCK_MARKET_TOKEN_HOST_FILE` 指定。凭据由管理员维护进程只读挂载，普通 API 和任务容器沿用原共享只读挂载。
+在服务器上将授权给平台的固定 Tushare 凭据写入未跟踪的 `deploy/server.env`，变量名为 `STOCK_SHARED_MARKET_TUSHARE_TOKEN`。若复用已保存的账号凭据，只在配置时取值一次。后续由运维更新此项，下一次发布启动时生效。限制 `server.env` 为部署账号可读写（权限 600）。Compose 仅将该值作为 `TUSHARE_TOKEN` 传给独立发布进程。
+
+旧部署可继续使用部署用户的 `~/.config/stock-market/tushare-token`，或通过启动环境的 `STOCK_MARKET_TOKEN_HOST_FILE` 指定现有文件（权限 600 或 400）。启动器将该文件只读挂载到发布容器。发布程序优先使用已配置的固定环境值。沿用原共享行情目录 `STOCK_SHARED_DATA_HOST_PATH`，先运行本地配置检查，再通过一次实际发布核验数据权限。
 
 ```bash
 cd ~/stock-agent-platform

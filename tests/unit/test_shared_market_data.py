@@ -46,3 +46,33 @@ def test_invalid_mode_fails_closed(monkeypatch):
     monkeypatch.setenv('STOCK_MARKET_DATA_MODE', 'typo')
     with pytest.raises(ValueError, match='invalid_market_data_mode'):
         shared_market_enabled()
+
+
+def test_publisher_reads_configured_secret_without_account_lookup(monkeypatch, tmp_path):
+    from application import shared_market_publication as publication
+    from database.repositories.auth_repository import AuthRepository
+
+    monkeypatch.setattr(AuthRepository, "account_settings", lambda *_: pytest.fail("unexpected account lookup"))
+    monkeypatch.delenv("STOCK_USER_CREDENTIAL_KEY", raising=False)
+    monkeypatch.delenv("STOCK_TUSHARE_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("TUSHARE_TOKEN", " deployment-fixture-token ")
+    assert publication._configured_publication_token() == "deployment-fixture-token"
+
+    secret_file = tmp_path / "token"
+    secret_file.write_text("file-fixture-token\n", encoding="utf-8")
+    monkeypatch.setenv("STOCK_TUSHARE_TOKEN_FILE", str(secret_file))
+    assert publication._configured_publication_token() == "deployment-fixture-token"
+    monkeypatch.delenv("TUSHARE_TOKEN")
+    assert publication._configured_publication_token() == "file-fixture-token"
+
+    secret_file.unlink()
+    assert publication._configured_publication_token() == ""
+
+
+def test_personal_scope_cannot_read_publisher_secret(monkeypatch):
+    from application import shared_market_publication as publication
+
+    monkeypatch.setenv("STOCK_MARKET_DATA_MODE", "shared")
+    monkeypatch.setattr(publication, "_configured_publication_token", lambda: pytest.fail("unexpected token lookup"))
+    with user_scope("reader"), pytest.raises(publication.PublicationError, match="shared_maintenance_process_required"):
+        publication.publish(check=True)
