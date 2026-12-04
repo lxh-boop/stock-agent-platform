@@ -6,7 +6,7 @@ during a routine daily merge; scoring and Alpha158 can seek individual stocks.
 from __future__ import annotations
 
 from bisect import bisect_left
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import csv
 from datetime import date
 import errno
@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from tempfile import TemporaryDirectory
 
 import pandas as pd
 
@@ -266,3 +267,87 @@ def quote_windows(raw, day, previous_signal):
             yield from changed_windows(raw, db, day)
         else:
             yield from ((group, None) for group in iter_stock_history(raw, name_as_text=True))
+
+
+def _index_legacy_export(raw, pool, day):
+    """Bootstrap even an unsorted, older CSV using disk-backed stock/date ordering."""
+    from factor_history_stream import RAW_CACHE_COLUMNS
+
+    with TemporaryDirectory(dir=raw.parent) as directory:
+        with closing(sqlite3.connect(Path(directory) / "sort.db")) as db:
+            db.execute("CREATE TABLE legacy(code TEXT, day TEXT, fields TEXT, PRIMARY KEY(code,day)) WITHOUT ROWID")
+            with raw.open(encoding="utf-8-sig", newline="") as stream:
+                rows = csv.DictReader(stream)
+                if not {"date", "code", "open", "high", "low", "close"} <= set(rows.fieldnames or []):
+                    raise ValueError("raw_history_missing_quote_columns")
+                def normalized_rows():
+                    for row in rows:
+                        code = row["code"].split(".")[0].zfill(6)
+                        trade_day = as_date(row["date"][:10]).isoformat()
+                        if trade_day > day.isoformat():
+                            raise ValueError("raw_quote_cache_ahead_of_target")
+                        row.update(code=code, date=trade_day)
+                        yield code, trade_day, json.dumps([row.get(col, "") for col in RAW_CACHE_COLUMNS])
+                db.executemany("INSERT OR REPLACE INTO legacy VALUES (?,?,?)", normalized_rows())
+
+            def write_sorted(temporary):
+                with temporary.open("w", encoding="utf8", newline="") as out:
+                    writer = csv.writer(out)
+                    writer.writerow(RAW_CACHE_COLUMNS)
+                    writer.writerows(json.loads(fields) for (fields,) in
+                                     db.execute("SELECT fields FROM legacy ORDER BY code,day"))
+            _replace_file(raw, write_sorted)
+    build_index(raw, pool, day)
+
+
+def append_quote_day(raw: Path, frame: pd.DataFrame, pool: dict, day: date):
+    """Replace just the target day's bytes for every stock; keep earlier observations intact."""
+    from factor_history_stream import RAW_CACHE_COLUMNS
+
+    raw = Path(raw)
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    if not raw.is_file() or not raw.stat().st_size:
+        _replace_file(raw, lambda dest: frame.to_csv(dest, columns=RAW_CACHE_COLUMNS, index=False))
+        build_index(raw, pool, day)
+        return
+    with read_index(raw) as (_, meta):
+        indexed = meta is not None
+    if not indexed:
+        _index_legacy_export(raw, pool, day)
+
+    signal = day.isoformat()
+    rows = frame.set_index("code", drop=False)
+    with read_index(raw) as (previous, meta):
+        if meta["as_of"] > signal:
+            raise ValueError("raw_quote_cache_ahead_of_target")
+        prior_codes = {item[0] for item in previous.execute("SELECT code FROM stocks")}
+        def write_index(temporary_index):
+            updated = _new_db(temporary_index)
+            try:
+                def write_raw(temporary_raw):
+                    with raw.open("rb", buffering=0) as src, temporary_raw.open("wb", buffering=0) as dst:
+                        header = src.readline()
+                        dst.write(header)
+                        newline = "\r\n" if header.endswith(b"\r\n") else "\n"
+                        for code in sorted(prior_codes | set(rows.index)):
+                            record = previous.execute("SELECT start,entries FROM stocks WHERE code=?", (code,)).fetchone()
+                            start, entries = (record[0], json.loads(record[1])) if record else (0, [])
+                            if entries and entries[-1][0] > signal:
+                                raise ValueError("raw_quote_cache_ahead_of_target")
+                            if entries and entries[-1][0] == signal:
+                                entries.pop()
+                            offset = dst.tell()
+                            _copy_bytes(src, dst, start, sum(size for _, size in entries))
+                            if code in rows.index:
+                                encoded = rows.loc[[code]].to_csv(index=False, columns=RAW_CACHE_COLUMNS,
+                                                                 header=False, lineterminator=newline).encode("utf8")
+                                dst.write(encoded)
+                                entries.append([signal, len(encoded)])
+                            if entries:
+                                _put(updated, code, offset, entries, signal if code in rows.index else None)
+                _replace_file(raw, write_raw)
+                previous.close()
+                _finish(updated, raw, pool, day, meta["as_of"] if meta["as_of"] != signal else meta["base_signal"])
+            finally:
+                updated.close()
+        _replace_file(index_path(raw), write_index)

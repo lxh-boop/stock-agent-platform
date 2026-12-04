@@ -113,6 +113,30 @@ def refresh_alpha158_stocks(stock_frames, *, as_of: object, store=None) -> dict:
             'raw_quote_rows_read': quote_rows, 'reused_rows': reused_rows}
 
 
+def refresh_daily_alpha158(conn, schema, signal_date, stock_codes):
+    """Read one SQL raw-quote window per stock and persist only its signal-day factors."""
+    from psycopg import sql
+    from database.alpha158_store import _Writer
+    from database.daily_quote_store import daily_quote_windows
+
+    day = as_date(signal_date)
+    conn.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', ('alpha158:' + schema,))
+    table, state = (sql.Identifier(schema, name) for name in ('alpha158_daily', 'alpha158_state'))
+    if not conn.execute('SELECT to_regclass(%s) AS name', (schema + '.alpha158_state',)).fetchone()['name']:
+        table, state = Alpha158Store.ensure_source_tables(conn, schema)
+    writer = _Writer(conn, table, state, day)
+    read = 0
+    for group in daily_quote_windows(conn, schema, day, stock_codes):
+        if not np.isfinite(group[list(RAW_COLUMNS)].to_numpy()).all():
+            raise ValueError('alpha158_nonfinite_raw_input')
+        read += len(group)
+        row = add_alpha158_for_one_stock(group).tail(1).replace([np.inf, -np.inf], np.nan)
+        writer.stage(row, dependency_hashes(group, since=day))
+    result = writer.finish()
+    return {**result, 'calculated_rows': writer.written, 'calculation_input_rows': read,
+            'raw_quote_rows_read': read, 'reused_rows': 0}
+
+
 def load_stored_alpha158(*, recent_trading_days: int | None = 120, end_date: object | None = None,
                          stock_codes: list[str] | None = None, store=None) -> pd.DataFrame:
     """因子值只从数据库读取；需要的未来标签在返回时计算，不写进因子表。"""

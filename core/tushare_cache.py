@@ -6,6 +6,7 @@ next release; a manifest swap exposes all rows of one source update together.
 """
 from __future__ import annotations
 
+import csv
 import json
 import os
 import re
@@ -68,7 +69,7 @@ def trade_dates(path: Path) -> set[str]:
     days = set()
     with pd.read_csv(path, usecols=["trade_date"], dtype=str, chunksize=32_000) as chunks:
         for chunk in chunks:
-            days.update(chunk["trade_date"].dropna().str[:8].unique())
+            days.update(chunk["trade_date"].dropna().str.replace("-", "", regex=False).str[:8].unique())
     return days
 
 
@@ -122,6 +123,27 @@ def _month_entry(filename: str, dates, codes) -> dict:
     return {"file": filename, "dates": sorted(dates), "codes": sorted(codes)}
 
 
+def iter_source_chunks(path: Path, *, start_date=None, end_date=None, chunksize=16_000):
+    """Stream decimal text from overlapping immutable months or a legacy CSV."""
+    low = _compact_date(start_date) if start_date is not None else ""
+    high = _compact_date(end_date) if end_date is not None else "99999999"
+    if uses_partitions(path):
+        store = _load(path)
+        columns = store["columns"]
+        files = [_directory(path) / entry["file"] for month, entry in sorted(store["months"].items())
+                 if low[:6] <= month <= high[:6]]
+    else:
+        columns = None
+        files = [path] if source_exists(path) else []
+    for filename in files:
+        with pd.read_csv(filename, dtype=str, keep_default_na=False, chunksize=chunksize) as chunks:
+            for chunk in chunks:
+                days = _normalize_days(chunk)
+                selected = chunk.assign(trade_date=days).loc[days.between(low, high)]
+                if not selected.empty:
+                    yield selected if columns is None else selected.reindex(columns=columns, fill_value="")
+
+
 def seed_partitions(source: Path, target: Path) -> None:
     """Initialize once with an atomic rename. Interrupted imports are safe to repeat."""
     destination = _directory(target)
@@ -170,26 +192,57 @@ def seed_partitions(source: Path, target: Path) -> None:
         stage.rename(destination)
 
 
-def upsert_partitions(path: Path, current: pd.DataFrame, keys: list[str]) -> int:
+def upsert_partitions(path: Path, current: pd.DataFrame, keys: list[str], *, replace_date=None) -> int:
     """Copy-on-write affected months; no file in the preceding release is mutated."""
-    if current.empty:
+    if current.empty and replace_date is None:
         return 0
     directory = _directory(path)
     store = _load(path)
     store["columns"] = list(dict.fromkeys([*store["columns"], *current.columns]))
-    frame = current.assign(trade_date=_normalize_days(current))
+    frame = current.assign(trade_date=_normalize_days(current)) if not current.empty else current
+    if replace_date is None:
+        groups = frame.groupby(frame["trade_date"].str[:6], sort=False)
+    else:
+        replace_date = _compact_date(replace_date)
+        if not frame.empty and set(frame["trade_date"]) != {replace_date}:
+            raise ValueError("replacement_contains_other_trade_dates")
+        groups = [(replace_date[:6], frame)]
     old_paths = []
     new_paths = []
     try:
-        for month, incoming in frame.groupby(frame["trade_date"].str[:6], sort=False):
+        for month, incoming in groups:
             entry = store["months"].get(month)
+            if replace_date is not None and incoming.empty and (not entry or replace_date not in entry["dates"]):
+                continue
             if entry:
                 old = directory / entry["file"]
-                existing = pd.read_csv(old, dtype=str, keep_default_na=False)
-                combined = pd.concat([existing, incoming], ignore_index=True, sort=False)
                 old_paths.append(old)
+                if replace_date is not None and replace_date > max(entry["dates"]):
+                    # Ordinary next-day publication: keep all historical bytes and
+                    # serialize just this cross-section. The previous release is immutable.
+                    with old.open(encoding="utf-8-sig", newline="") as stream:
+                        header = next(csv.reader(stream))
+                    if set(header) == set(incoming.columns):
+                        fresh = directory / f"{month}-{uuid4().hex}.csv"
+                        new_paths.append(fresh)
+                        shutil.copyfile(old, fresh)
+                        incoming.drop_duplicates(keys, keep="last").sort_values(keys, kind="stable").to_csv(
+                            fresh, mode="a", index=False, header=False, columns=header,
+                        )
+                        stocks = set(entry["codes"])
+                        if "ts_code" in incoming:
+                            stocks.update(incoming["ts_code"].dropna())
+                        store["months"][month] = _month_entry(fresh.name, [*entry["dates"], replace_date], stocks)
+                        continue
+                existing = pd.read_csv(old, dtype=str, keep_default_na=False)
+                if replace_date is not None:
+                    existing = existing.loc[existing["trade_date"].ne(replace_date)]
+                combined = pd.concat([existing, incoming], ignore_index=True, sort=False)
             else:
                 combined = incoming
+            if combined.empty:
+                store["months"].pop(month, None)
+                continue
             order = ["trade_date", *(name for name in keys if name != "trade_date")]
             combined = combined.drop_duplicates(keys, keep="last").sort_values(order, kind="stable")
             fresh = directory / f"{month}-{uuid4().hex}.csv"
