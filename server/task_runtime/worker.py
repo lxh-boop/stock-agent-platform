@@ -145,6 +145,7 @@ def main() -> int:
                 result = execute_task(
                     str(task["task_type"]),
                     dict(task.get("request") or {}),
+                    metadata=task.get("metadata"),
                     emit=emit,
                     is_cancelled=cancelled,
                     secrets=secrets,

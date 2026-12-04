@@ -1,6 +1,8 @@
 # agent_graph — LangGraph 单 Agent 引擎（扁平工具直连）
 
-本包是平台的**唯一 Agent 引擎**：LangChain 1.x + LangGraph 1.x，**单主 Agent + 领域工具直连**。没有子代理、没有专家子循环、没有 supervisor/规划/DAG 分发、没有会话记忆复用——旧 `agent/` 自研体系、多 Agent 编排层（decompose/plan/Send fan-out/collect/synthesize 与 9 个 Worker 子图）、专家封装循环（specialists）与会话记忆摘要注入均已删除。
+本包是平台的**唯一 Agent 引擎**，使用 LangChain 1.x 和 LangGraph 1.x，由单个主 Agent 直接调用领域工具。
+
+每次提问时，Agent 读取当前用户在本会话中的历史。已有摘要与后续消息正文合计超过 2,000 个字符时，从末尾按完整消息保留至少 800 个字符，用本次运行配置的模型将其余消息与已有摘要合并成约 400 字的摘要。原始问答保存在 `messages`，摘要和覆盖位置单独保存在 `conversation_summaries`，后续轮次只需读取该位置之后的原文。
 
 ## 图结构（`graph.py`）
 

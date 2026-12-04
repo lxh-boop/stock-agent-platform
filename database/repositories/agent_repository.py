@@ -58,6 +58,13 @@ JSON_ALIASES: dict[str, str] = {
     "artifact_refs": "artifact_refs_json",
 }
 
+# A queued/retried request may start after another turn has already finished.
+# An absent or foreign boundary produces NULL, so the comparison fails closed.
+_BEFORE_USER_MESSAGE = """ < (
+    SELECT created_at, message_id FROM messages
+    WHERE user_id=%s AND conversation_id=%s AND message_id=%s AND role='user'
+)"""
+
 
 class AgentRepository:
     def __init__(self, db_path: str | Path | None = None):
@@ -250,7 +257,30 @@ class AgentRepository:
         )
 
     def upsert_message(self, record: dict[str, Any]) -> dict[str, Any]:
-        return self._upsert_runtime("messages", record)
+        # Re-submission and task finalization may retry the same ID. Preserve the
+        # original transcript position even if the retry supplies a new timestamp.
+        payload = self._encode_runtime_record("messages", record)
+        query = """
+            INSERT INTO messages (
+                message_id, conversation_id, user_id, role, content, language,
+                created_at, token_estimate, metadata_json
+            ) VALUES (%s,%s,%s,%s,%s,%s,COALESCE(%s,CURRENT_TIMESTAMP::text),%s,%s)
+            ON CONFLICT (message_id) DO UPDATE
+            SET metadata_json=COALESCE(EXCLUDED.metadata_json, messages.metadata_json)
+            WHERE (messages.conversation_id, messages.user_id, messages.role, messages.content)
+                = (EXCLUDED.conversation_id, EXCLUDED.user_id, EXCLUDED.role, EXCLUDED.content)
+            RETURNING *
+        """
+        params = (
+            payload["message_id"], payload["conversation_id"], payload["user_id"], payload["role"],
+            payload["content"], payload.get("language"), payload.get("created_at"),
+            payload.get("token_estimate", 0), payload.get("metadata_json"),
+        )
+        with self.store.transaction() as conn:
+            row = self.store.fetch_one(query, params, connection=conn)
+            if row is None:
+                raise ValueError("message_id_conflict")
+            return row
 
     def list_messages(
         self,
@@ -289,6 +319,23 @@ class AgentRepository:
             offset=offset,
         )
         return list(reversed(rows))
+
+    def list_history_messages(
+        self, user_id: str, conversation_id: str, *,
+        after: tuple[str, str] | None = None, before_message_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        query = """
+            SELECT user_id, conversation_id, role, content, created_at, message_id FROM messages
+            WHERE user_id=%s AND conversation_id=%s AND role IN ('user', 'assistant')
+        """
+        params = [user_id, conversation_id]
+        if after is not None:
+            query += " AND (created_at, message_id) > (%s, %s)"
+            params.extend(after)
+        if before_message_id is not None:
+            query += " AND (created_at, message_id)" + _BEFORE_USER_MESSAGE
+            params.extend((user_id, conversation_id, before_message_id))
+        return self.store.fetch_all(query + " ORDER BY created_at, message_id", params)
 
     def upsert_agent_run(self, record: dict[str, Any]) -> dict[str, Any]:
         return self._upsert_runtime("agent_runs", record)
@@ -337,6 +384,47 @@ class AgentRepository:
 
     def upsert_conversation_summary(self, record: dict[str, Any]) -> dict[str, Any]:
         return self._upsert_runtime("conversation_summaries", record)
+
+    def get_history_summary(
+        self, user_id: str, conversation_id: str, *, before_message_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        query = """
+            SELECT summary_text, covered_message_count, metadata_json FROM conversation_summaries
+            WHERE summary_id=%s AND user_id=%s AND conversation_id=%s AND status='active'
+        """
+        params = [f"agent_history:{conversation_id}", user_id, conversation_id]
+        if before_message_id is not None:
+            query += """ AND (metadata_json::jsonb->>'through_created_at',
+                              metadata_json::jsonb->>'through_message_id')""" + _BEFORE_USER_MESSAGE
+            params.extend((user_id, conversation_id, before_message_id))
+        return self._decode_runtime_record("conversation_summaries", self.store.fetch_one(query, params))
+
+    def save_history_summary(
+        self, user_id: str, conversation_id: str, *, summary_text: str,
+        through: tuple[str, str], covered_message_count: int, expected_after: tuple[str, str] | None,
+    ) -> bool:
+        """Only replace the exact snapshot used to build the new summary."""
+        summary_id = f"agent_history:{conversation_id}"
+        metadata = json_dumps({"through_created_at": through[0], "through_message_id": through[1]})
+        tokens = (len(summary_text) + 3) // 4
+        if expected_after is None:
+            return bool(self.store.execute("""
+                INSERT INTO conversation_summaries
+                    (summary_id, user_id, conversation_id, summary_text, covered_message_count,
+                     token_estimate, metadata_json)
+                VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (summary_id) DO NOTHING
+            """, (summary_id, user_id, conversation_id, summary_text, covered_message_count, tokens, metadata)))
+        return bool(self.store.execute("""
+            UPDATE conversation_summaries
+            SET summary_text=%s, covered_message_count=%s, token_estimate=%s, metadata_json=%s,
+                updated_at=CURRENT_TIMESTAMP::text
+            WHERE summary_id=%s AND user_id=%s AND conversation_id=%s AND status='active'
+                AND (metadata_json::jsonb->>'through_created_at', metadata_json::jsonb->>'through_message_id')
+                    = (%s, %s)
+                AND (metadata_json::jsonb->>'through_created_at', metadata_json::jsonb->>'through_message_id')
+                    < (%s, %s)
+        """, (summary_text, covered_message_count, tokens, metadata, summary_id, user_id, conversation_id,
+              *expected_after, *through)))
 
     def list_conversation_summaries(
         self,

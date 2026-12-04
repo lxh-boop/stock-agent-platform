@@ -109,6 +109,7 @@ def execute_task(
     *,
     emit: Emit,
     is_cancelled: Cancelled,
+    metadata: dict[str, Any] | None = None,
     secrets: dict[str, str] | None = None,
     attempt: int = 0,
 ) -> Any:
@@ -136,6 +137,8 @@ def execute_task(
     if task_type == "agent.run":
         from application.agent_service import AgentApplicationService
 
+        message_id = (metadata or {}).get("user_message_id")
+        kwargs["before_message_id"] = message_id.strip() if isinstance(message_id, str) else ""
         db_path = kwargs.pop("_service_db_path", None)
         descriptor = kwargs.pop("llm_settings_descriptor", None)
         if os.getenv("STOCK_TASK_EXECUTION_SERVICE") == "agent":

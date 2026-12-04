@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 import os
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
@@ -19,7 +20,7 @@ from langgraph.types import Command
 from core.llm.runtime_settings import LLMRuntimeSettings, resolve_active_llm_settings
 
 from agent_graph.graph import build_agent_graph, build_initial_messages
-from agent_graph.runtime.context_builder import load_history
+from agent_graph.runtime.context_builder import load_history, summarize_with_model
 from agent_graph.runtime.harness import GRAPH_STEP_LIMIT, HARNESS_VERSION
 from agent_graph.messages_utils import summarize_messages
 from agent_graph.llm import build_chat_model
@@ -161,6 +162,7 @@ def run_langgraph_agent_request(
     llm_settings: LLMRuntimeSettings | None = None,
     llm_mode: str | None = None,
     decomposition_context: dict[str, Any] | None = None,
+    before_message_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute one agent run on the LangGraph engine; executor-shaped response."""
 
@@ -214,7 +216,11 @@ def run_langgraph_agent_request(
         tracer.recorder.merge_metadata({"harness_version": HARNESS_VERSION if enabled else 0})
         if enabled:
             try:
-                history = load_history(tracer.recorder.repo, user_id=user_id, session_id=session_id, query=raw_query)
+                history = load_history(
+                    tracer.recorder.repo, user_id=user_id, session_id=session_id, query=raw_query,
+                    before_message_id=before_message_id, summarize=partial(summarize_with_model, chat_model, tracer),
+                    warnings=run_meta.setdefault("warnings", []),
+                )
             except Exception:
                 run_meta.setdefault("warnings", []).append("会话历史暂不可用，仅处理当前请求。")
         initial_state = {

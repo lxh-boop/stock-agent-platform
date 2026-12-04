@@ -3,8 +3,8 @@
 The checkpointer exists for exactly one reason: persisting interrupt/approval
 state so pending-actions resume works across page reloads. The thread ID binds
 the authenticated owner, session and run. Tables live in the runtime schema via
-``search_path``. Explicit research notes use a separate personal repository;
-conversation-history summarization from the legacy runtime is not restored.
+``search_path``. Explicit research notes and rolling conversation summaries
+are stored separately from the approval checkpoint.
 """
 
 from __future__ import annotations
