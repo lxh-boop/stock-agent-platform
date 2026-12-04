@@ -3,6 +3,8 @@ from __future__ import annotations
 from core.user_scope import owned_path
 
 from functools import lru_cache
+import csv
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -120,6 +122,61 @@ def merge_paper_market_ohlc(
         "rows_after": int(len(combined)),
         "dates": int(combined["date"].nunique()) if not combined.empty else 0,
     }
+
+
+def append_paper_day(path: Path, quotes: pd.DataFrame, signal: str, *, source: str):
+    """Keep the date-sorted CSV usable while copying historical bytes without decoding them."""
+    from factor_history import _replace_file
+    from raw_history_index import _copy_bytes
+
+    rows = _normalized_frame(quotes, source=source).sort_values("code")
+    if rows.empty or set(rows["date"]) != {signal}:
+        raise ValueError("paper_quote_target_mismatch")
+    marker = path.with_suffix(".last-day.json")
+    prefix = 0
+    if path.is_file() and path.stat().st_size:
+        stat = path.stat()
+        try:
+            known = json.loads(marker.read_text(encoding="utf8"))
+        except (FileNotFoundError, ValueError):
+            known = {}
+        if known.get("identity") == [stat.st_size, stat.st_mtime_ns]:
+            if signal < known["day"]:
+                raise ValueError("paper_quote_cache_ahead_of_target")
+            prefix = known["offset"] if signal == known["day"] else stat.st_size
+        else:
+            # One metadata pass for pre-checkpoint exports or interrupted marker replacement.
+            with path.open("rb") as stream:
+                reader = csv.reader(iter(lambda: stream.readline().decode("utf-8-sig"), ""))
+                if next(reader) != OHLC_COLUMNS:
+                    raise ValueError("invalid_paper_market_header")
+                prefix = stream.tell()
+                last = ""
+                for row in reader:
+                    trade_day = row[1]
+                    if trade_day < last or trade_day > signal:
+                        raise ValueError("paper_market_dates_out_of_order")
+                    last = trade_day
+                    if trade_day < signal:
+                        prefix = stream.tell()
+    def write(temporary):
+        nonlocal prefix
+        with temporary.open("wb", buffering=0) as dest:
+            if prefix:
+                with path.open("rb", buffering=0) as src:
+                    _copy_bytes(src, dest, 0, prefix)
+                    src.seek(prefix - 1)
+                    if src.read(1) not in (b"\n", b"\r"):
+                        dest.write(b"\n")
+            else:
+                dest.write((",".join(OHLC_COLUMNS) + "\n").encode("utf-8-sig"))
+            prefix = dest.tell()
+            dest.write(rows.to_csv(index=False, header=False).encode("utf8"))
+    _replace_file(path, write)
+    stat = path.stat()
+    state = {"identity": [stat.st_size, stat.st_mtime_ns], "day": signal, "offset": prefix}
+    _replace_file(marker, lambda temporary: temporary.write_text(json.dumps(state), encoding="utf8"))
+    _read_cache.cache_clear()
 
 
 __all__ = ["load_paper_ohlc_for_date", "merge_paper_market_ohlc"]

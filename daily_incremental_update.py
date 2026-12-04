@@ -8,42 +8,30 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 
-from factor_history import sync_factor_raw_history
-from factor_storage import refresh_alpha158, load_stored_alpha158
 from config import (
     ACTIVE_RANKING_MODEL_METRICS_PATH,
-    ENABLE_NEWS_FEATURES,
     LATEST_RAW_DATA_PATH,
     OUTPUT_DIR,
     RANKING_LATEST_PATH,
-    RAW_DATA_PATH,
-    TRAIN_RAW_DATA_PATH,
     ensure_dirs,
 )
 from data_tushare import (
     build_market_data_window,
-    fetch_stock_pool_recent_daily_fast,
     get_token,
     init_tushare_pro,
 )
 from database.repositories import PredictionRepository
 from database.ranking_factor_store import open_ranking_factor_store
-from news_db_sync import sync_event_cache_to_agent_db
-from news_features import add_news_event_features
-from portfolio.paper_market_data import merge_paper_market_ohlc
 from ranking_runtime import (
     ACTIVE_MODEL_BACKEND,
     ACTIVE_MODEL_NAME,
     ACTIVE_MODEL_VERSION,
     generate_active_ranking,
-    prepare_active_ranking_factors,
 )
-from ranking_runtime.tushare_features import refresh_ranker_features_for_date, summarize_feature_refresh_failure
 from universe import get_stock_pool
 
 
 DISCLAIMER = "本项目仅用于机器学习、金融数据分析和项目展示，不构成投资建议，不用于实盘交易。"
-FETCH_RECENT_TRADE_DAYS = 10
 DEFAULT_EXTERNAL_MODEL_BACKEND = ACTIVE_MODEL_BACKEND
 
 
@@ -94,18 +82,6 @@ def normalize_raw_data(df: pd.DataFrame, stock_pool: dict[str, str]) -> pd.DataF
     )
 
 
-def load_cached_raw_data(stock_pool: dict[str, str]) -> pd.DataFrame:
-    for path in (LATEST_RAW_DATA_PATH, TRAIN_RAW_DATA_PATH, RAW_DATA_PATH):
-        if not os.path.exists(path):
-            continue
-        frame = normalize_raw_data(pd.read_csv(path, dtype={"code": str}, float_precision="round_trip"), stock_pool)
-        if not frame.empty:
-            print(f"[Data] use local cache: {path}")
-            return frame
-        print(f"[Data] cache empty after universe filter: {path}")
-    return pd.DataFrame()
-
-
 def merge_raw_data(
     old_df: pd.DataFrame,
     new_df: pd.DataFrame,
@@ -121,122 +97,6 @@ def merge_raw_data(
     data["date"] = pd.to_datetime(data["date"])
     data = data.drop_duplicates(["code", "date"], keep="last")
     return normalize_raw_data(data, stock_pool)
-
-
-def refresh_news_cache_and_sync_db(
-    feature_data: pd.DataFrame,
-    raw_data: pd.DataFrame,
-    stock_pool: dict[str, str],
-    token: str | None,
-    refresh_cache: bool = True,
-) -> dict:
-    if not ENABLE_NEWS_FEATURES or feature_data.empty or raw_data.empty:
-        return {"enabled": False, "reason": "news_features_disabled_or_empty_data"}
-    news_start_date = max(
-        pd.to_datetime(raw_data["date"].min()),
-        pd.to_datetime(raw_data["date"].max()) - pd.Timedelta(days=90),
-    )
-    news_end_date = pd.to_datetime(raw_data["date"].max())
-    if refresh_cache:
-        add_news_event_features(
-            feature_data.copy(),
-            stock_pool=stock_pool,
-            token=token,
-            refresh_cache=True,
-            start_date=news_start_date,
-            end_date=news_end_date,
-        )
-        print("[News] cache refreshed; ranking model inputs remain market features only.")
-    status = sync_event_cache_to_agent_db(
-        stock_pool=stock_pool,
-        db_path=None,
-        output_dir=OUTPUT_DIR,
-        start_date=news_start_date.strftime("%Y-%m-%d"),
-        end_date=news_end_date.strftime("%Y-%m-%d"),
-    ).to_dict()
-    print(f"[News DB] sync status = {status}")
-    return status
-
-
-def prepare_latest_feature_data(
-    token: str,
-    include_news_features: bool = True,
-    sync_news_db: bool = True,
-    fetch_workers: int | None = None,
-    end_date: str | None = None,
-) -> tuple[pd.DataFrame, pd.DataFrame, pd.Timestamp, dict[str, str]]:
-    stock_pool = get_stock_pool(token=token, enrich_name=True)
-    print(f"[Universe] update stock count = {len(stock_pool)}")
-    old_raw = load_cached_raw_data(stock_pool)
-    if not old_raw.empty:
-        print(f"[Data] cached raw shape = {old_raw.shape}")
-        print(f"[Data] cached date range = {old_raw['date'].min()} ~ {old_raw['date'].max()}")
-    pro = init_tushare_pro(token)
-    signal_date = str(end_date or build_market_data_window(pro)["expected_signal_date"])
-    raw_data, history_stats = sync_factor_raw_history(
-        pro=pro, token=token, stock_pool=stock_pool, old_raw=old_raw,
-        as_of=signal_date, raw_path=LATEST_RAW_DATA_PATH,
-        fetcher=fetch_stock_pool_recent_daily_fast, normalize=normalize_raw_data,
-        merge=merge_raw_data, fetch_workers=fetch_workers,
-    )
-    new_data_start_date = pd.Timestamp(signal_date)
-    alpha_stats = refresh_alpha158(raw_data, as_of=signal_date)
-    alpha_stats["history_refresh"] = history_stats
-    # 全量五年因子留在 PostgreSQL；推理只取近期窗口，避免云主机一次加载整张宽表。
-    feature_data = load_stored_alpha158(recent_trading_days=120, end_date=signal_date,
-                                      stock_codes=list(stock_pool))
-    if ENABLE_NEWS_FEATURES and include_news_features:
-        news_start_date = max(
-            pd.to_datetime(raw_data["date"].min()),
-            pd.to_datetime(raw_data["date"].max()) - pd.Timedelta(days=90),
-        )
-        feature_data = add_news_event_features(
-            feature_data,
-            stock_pool=stock_pool,
-            token=token,
-            refresh_cache=True,
-            start_date=news_start_date,
-            end_date=raw_data["date"].max(),
-        )
-    feature_data.attrs["alpha158_storage"] = alpha_stats
-    print(f"[Factor] Alpha158 database refresh: {alpha_stats}")
-    if sync_news_db:
-        refresh_news_cache_and_sync_db(
-            feature_data,
-            raw_data,
-            stock_pool,
-            token,
-            refresh_cache=not (ENABLE_NEWS_FEATURES and include_news_features),
-        )
-    return feature_data, raw_data, new_data_start_date, stock_pool
-
-
-def prepare_incremental_ranking_data(token: str, *, signal_date: str,
-                                     fetch_workers: int | None = None):
-    """Daily path: stream stock histories and return only today's small context."""
-    from core.market_scope import require_personal_market_download
-    from core.user_scope import owned_path
-    from database.alpha158_store import Alpha158Store
-    from factor_history_stream import sync_factor_history_streamed
-    from factor_storage import refresh_alpha158_stocks
-
-    require_personal_market_download()
-    stock_pool = get_stock_pool(token=token, enrich_name=True)
-    raw_path = owned_path(LATEST_RAW_DATA_PATH)
-    latest_raw, history_stats = sync_factor_history_streamed(
-        pro=init_tushare_pro(token), token=token, stock_pool=stock_pool,
-        as_of=signal_date, raw_path=raw_path,
-        source_paths=[owned_path(TRAIN_RAW_DATA_PATH), owned_path(RAW_DATA_PATH)],
-        fetcher=fetch_stock_pool_recent_daily_fast, normalize=normalize_raw_data,
-        merge=merge_raw_data, fetch_workers=fetch_workers, indexed=True,
-    )
-    alpha_stats = refresh_alpha158_stocks(raw_path, as_of=signal_date)
-    alpha_stats['history_refresh'] = history_stats
-    context = Alpha158Store().read_market_context(signal_date=signal_date, stock_codes=list(stock_pool))
-    if context.empty:
-        raise RuntimeError('alpha158_target_context_missing')
-    context.attrs['alpha158_storage'] = alpha_stats
-    return context, latest_raw, pd.Timestamp(signal_date), stock_pool
 
 
 def _historical_validation(ranking_report: dict) -> dict:
@@ -286,27 +146,33 @@ def active_ranker_daily_update(
     if signal_date != str(market_window["expected_signal_date"]):
         raise ValueError(f"目标日期已过期或尚未就绪：requested={signal_date}, ready={market_window['expected_signal_date']}")
     prediction_date = str(market_window["prediction_target_date"])
-    feature_data, _raw_data, _, stock_pool = prepare_incremental_ranking_data(
-        token, signal_date=signal_date, fetch_workers=fetch_workers,
-    )
-    if _raw_data is not None and not _raw_data.empty and "date" in _raw_data.columns:
-        raw_dates = pd.to_datetime(_raw_data["date"], errors="coerce").dt.strftime("%Y-%m-%d")
-        merge_paper_market_ohlc(
-            _raw_data[raw_dates.eq(signal_date)],
-            source="daily_incremental_update",
-        )
-    feature_refresh = refresh_ranker_features_for_date(
-        token=token,
-        signal_date=signal_date,
-        stock_codes=set(stock_pool),
-    )
-    if not feature_refresh.get("ready"):
-        raise RuntimeError(summarize_feature_refresh_failure(feature_refresh))
+    from application.daily_market_factors import calculate_market_factors, persist_market_inputs
+    from config import ACTIVE_RANKING_FEATURE_DIR, CSI300_POOL_CACHE_PATH, PAPER_MARKET_OHLC_CACHE_PATH, UNIVERSE
+    from core.user_scope import owned_path, current_owner, user_schema
+    from database.alpha158_store import read_market_context_rows
+    from ranking_runtime.daily_market_inputs import download_market_day, load_daily_stock_pool
+    from psycopg import sql
+
+    feature_dir = owned_path(ACTIVE_RANKING_FEATURE_DIR)
+    raw_path = owned_path(LATEST_RAW_DATA_PATH)
     with open_ranking_factor_store() as store:
-        prepare_active_ranking_factors(signal_date=signal_date, store=store)
+        if not current_owner() or store.schema != user_schema(current_owner()):
+            raise ValueError("alpha158_user_schema_required")
+        store.conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("personal-daily:" + store.schema,))
+        pool = (load_daily_stock_pool(owned_path(CSI300_POOL_CACHE_PATH), pro=pro, signal_date=signal_date)
+                if UNIVERSE == "csi300" else get_stock_pool(token=token))
+        prices, quotes, frames = download_market_day(
+            pro=pro, signal_date=signal_date, stock_pool=pool, feature_dir=feature_dir,
+            raw_path=raw_path, paper_path=owned_path(PAPER_MARKET_OHLC_CACHE_PATH),
+        )
+        feature_refresh = persist_market_inputs(store, signal_date, quotes, frames, feature_dir, raw_path)
+        alpha_stats, _ = calculate_market_factors(store, signal_date, prices, feature_dir)
+        feature_data = read_market_context_rows(
+            store.conn, sql.Identifier(store.schema, "alpha158_daily"), signal_date, sorted(prices),
+        )
         ranking, ranking_report = generate_active_ranking(
-            signal_date=signal_date, prediction_date=prediction_date,
-            feature_data=feature_data, factor_store=store,
+            signal_date=signal_date, prediction_date=prediction_date, candidate_codes=prices,
+            feature_data=feature_data, feature_dir=feature_dir, factor_store=store,
         )
         persisted_count = _persist_runtime_ranking(ranking, connection=store.conn)
     ranking.to_csv(RANKING_LATEST_PATH, index=False, encoding="utf-8-sig")
@@ -326,12 +192,12 @@ def active_ranker_daily_update(
         "ranking_rows": int(len(ranking)),
         "database_ranking_rows": persisted_count,
         "runtime_data_authority": "database/model_prediction",
-        "model_feature_source": "local_tushare_cross_sectional_panel",
+        "model_feature_source": "postgres_daily_ranking_factors",
         "model_native_output": "cross_sectional_rank_score",
         "ranking_basis": "two_member_daily_percentile_rank_fusion",
         "individual_up_probability_available": False,
         "feature_refresh": feature_refresh,
-        "alpha158_storage": feature_data.attrs.get("alpha158_storage", {}),
+        "alpha158_storage": alpha_stats,
         "ranking": ranking_report,
         "historical_validation": _historical_validation(ranking_report),
         "disclaimer": DISCLAIMER,

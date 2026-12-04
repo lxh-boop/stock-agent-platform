@@ -77,6 +77,7 @@ def _daily_basic_and_close_features(
     source_start_date: str | None = None,
     source_end_date: str | None = None,
     output_date: pd.Timestamp | None = None,
+    read_rows=_source_rows,
 ) -> tuple[pd.DataFrame, pd.Series]:
     raw_columns = [
         "close",
@@ -90,7 +91,7 @@ def _daily_basic_and_close_features(
         "total_mv",
         "circ_mv",
     ]
-    frame = _source_rows(path, source_start_date, source_end_date, ["ts_code", "trade_date", *raw_columns])
+    frame = read_rows(path, source_start_date, source_end_date, ["ts_code", "trade_date", *raw_columns])
     _keys(frame)
     _numeric(frame, raw_columns)
     frame = frame.dropna(subset=["date", "code", "close"]).sort_values(
@@ -209,6 +210,7 @@ def _moneyflow_features(
     source_start_date: str | None = None,
     source_end_date: str | None = None,
     output_date: pd.Timestamp | None = None,
+    read_rows=_source_rows,
 ) -> pd.DataFrame:
     amounts = [
         "buy_sm_amount",
@@ -221,7 +223,7 @@ def _moneyflow_features(
         "sell_elg_amount",
         "net_mf_amount",
     ]
-    frame = _source_rows(path, source_start_date, source_end_date, ["ts_code", "trade_date", *amounts])
+    frame = read_rows(path, source_start_date, source_end_date, ["ts_code", "trade_date", *amounts])
     _keys(frame)
     _numeric(frame, amounts)
     frame = frame.dropna(subset=["date", "code"]).sort_values(
@@ -274,9 +276,10 @@ def _margin_features(
     source_start_date: str | None = None,
     source_end_date: str | None = None,
     output_date: pd.Timestamp | None = None,
+    read_rows=_source_rows,
 ) -> pd.DataFrame:
     columns = ["rzye", "rqye", "rzmre", "rqyl", "rzche", "rqchl", "rqmcl", "rzrqye"]
-    frame = _source_rows(path, source_start_date, source_end_date, ["ts_code", "trade_date", *columns])
+    frame = read_rows(path, source_start_date, source_end_date, ["ts_code", "trade_date", *columns])
     _keys(frame)
     _numeric(frame, columns)
     frame = frame.dropna(subset=["date", "code"]).sort_values(
@@ -330,8 +333,9 @@ def _index_features(
     source_start_date: str | None = None,
     source_end_date: str | None = None,
     output_date: pd.Timestamp | None = None,
+    read_rows=_source_rows,
 ) -> pd.DataFrame:
-    frame = _source_rows(path, source_start_date, source_end_date)
+    frame = read_rows(path, source_start_date, source_end_date)
     _keys(frame)
     _numeric(frame, ["pct_chg", "vol", "amount"])
     frame["index_code"] = frame["ts_code"].str.split(".").str[0]
@@ -365,8 +369,9 @@ def _hsgt_features(
     source_start_date: str | None = None,
     source_end_date: str | None = None,
     output_date: pd.Timestamp | None = None,
+    read_rows=_source_rows,
 ) -> pd.DataFrame:
-    frame = _source_rows(path, source_start_date, source_end_date)
+    frame = read_rows(path, source_start_date, source_end_date)
     frame["date"] = pd.to_datetime(frame["trade_date"], format="%Y%m%d", errors="coerce")
     columns = [value for value in ("hgt", "sgt", "north_money", "south_money") if value in frame]
     _numeric(frame, columns)
@@ -391,14 +396,19 @@ def build_tushare_panel(
     end_date: str = "2026-07-30",
     required_features: Sequence[str] | None = None,
     source_lookback_trading_days: int | None = None,
+    raw_source=None,
 ) -> tuple[pd.DataFrame, list[str], dict[str, Any]]:
     directory = Path(feature_dir)
     source_start_date: str | None = None
     source_end_date: str | None = None
     if source_lookback_trading_days is not None:
         lookback = max(251, int(source_lookback_trading_days))
+        sessions = (
+            raw_source.recent_dates(end_date, lookback) if raw_source is not None
+            else trade_dates(directory / "daily_basic.csv")
+        )
         dates = pd.to_datetime(
-            pd.Series(sorted(trade_dates(directory / "daily_basic.csv")), dtype=str),
+            pd.Series(sorted(sessions), dtype=str),
             format="%Y%m%d", errors="coerce",
         ).dropna()
         dates = dates[dates.le(pd.Timestamp(end_date))].drop_duplicates().sort_values()
@@ -411,6 +421,7 @@ def build_tushare_panel(
         "source_start_date": source_start_date,
         "source_end_date": source_end_date,
         "output_date": pd.Timestamp(start_date) if start_date == end_date else None,
+        "read_rows": raw_source.read_window if raw_source is not None else _source_rows,
     }
     frame, daily_up = _daily_basic_and_close_features(
         directory / "daily_basic.csv", **source_range
@@ -420,8 +431,9 @@ def build_tushare_panel(
         on=["date", "code"],
         how="left",
     )
+    exists = raw_source.source_exists if raw_source is not None else source_exists
     margin_path = directory / "margin_detail.csv"
-    if source_exists(margin_path):
+    if exists(margin_path):
         frame = frame.merge(
             _margin_features(margin_path, **source_range),
             on=["date", "code"],
@@ -433,7 +445,7 @@ def build_tushare_panel(
         how="left",
     )
     hsgt_path = directory / "moneyflow_hsgt.csv"
-    if source_exists(hsgt_path):
+    if exists(hsgt_path):
         frame = frame.merge(
             _hsgt_features(hsgt_path, **source_range), on="date", how="left"
         )

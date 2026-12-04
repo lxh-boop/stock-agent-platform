@@ -7,7 +7,7 @@ import pytest
 from psycopg import sql
 
 from application import shared_market_publication as publication
-from core.market_release import RAW, published_generation
+from core.market_release import FEATURES, RAW, published_generation
 from core.user_scope import owned_path, user_scope, user_schema
 from database.alpha158_store import Alpha158Store
 from database.connection import get_connection
@@ -28,6 +28,8 @@ def test_failed_model_keeps_old_release_then_retry_commits_all_outputs(
     import ranking_runtime
     from core.market_scope import SHARED_SCHEMA
     from database.ranking_factor_store import RankingFactorStore
+    from database.ranking_raw_store import FEEDS
+    from core import tushare_cache
     from ranking_runtime.settings import load_active_model_manifest, ranking_feature_contract
 
     owner = "publication_fixture"
@@ -55,7 +57,12 @@ def test_failed_model_keeps_old_release_then_retry_commits_all_outputs(
                 sql.Identifier(source, "model_prediction")
             )
         )
-    (tmp_path / RAW).write_text("previous release", encoding="utf-8")
+    (tmp_path / FEATURES).mkdir(parents=True)
+    for feed in FEEDS:
+        pd.DataFrame([{"trade_date": "20261126", "ts_code": "000001.SZ", "close": 7}]).to_csv(
+            tmp_path / FEATURES / f"{feed}.csv", index=False,
+        )
+    fetched_days = []
     monkeypatch.setenv("STOCK_MARKET_DATA_MODE", "shared")
     monkeypatch.setenv("STOCK_SHARED_DATA_ROOT", str(tmp_path))
     monkeypatch.setenv("TUSHARE_TOKEN", "test-only")
@@ -66,6 +73,7 @@ def test_failed_model_keeps_old_release_then_retry_commits_all_outputs(
     monkeypatch.setattr(data_tushare, "build_market_data_window", lambda _, **_kw: window)
 
     def download(root, stage, signal, *_args):
+        fetched_days.append(signal)
         frame = pd.DataFrame(
             {
                 "date": [signal],
@@ -87,7 +95,11 @@ def test_failed_model_keeps_old_release_then_retry_commits_all_outputs(
         temporary = stage / "raw.tmp"
         frame.to_csv(temporary, index=False)
         temporary.replace(stage / RAW)
-        return {"000001"}
+        feeds = {name: pd.DataFrame([{"trade_date": signal.replace("-", ""), "ts_code": "000001.SZ", "close": 10}])
+                 for name in FEEDS}
+        for name, today in feeds.items():
+            tushare_cache.upsert_partitions(stage / FEATURES / f"{name}.csv", today, ["ts_code", "trade_date"])
+        return {"000001"}, frame, feeds
 
     fail = False
     contract = ranking_feature_contract(load_active_model_manifest())
@@ -152,7 +164,7 @@ def test_failed_model_keeps_old_release_then_retry_commits_all_outputs(
     old = outputs()
     assert old[0] == ["2026-11-27"] * 3
     from config import ACTIVE_RANKING_FEATURE_DIR
-    from core.market_release import FEATURES, ranking_feature_directory, release_directory
+    from core.market_release import ranking_feature_directory, release_directory
 
     expected_features = release_directory(tmp_path, old[1]) / FEATURES
     assert ranking_feature_directory(ACTIVE_RANKING_FEATURE_DIR) == expected_features
@@ -187,14 +199,10 @@ def test_failed_model_keeps_old_release_then_retry_commits_all_outputs(
     assert outputs() == current
     assert "existing_ranking_verified" not in publication.publish()
     assert outputs()[0] == ["2026-11-30"] * 3
-    with get_connection(scoped=False) as conn:
-        conn.execute(
-            sql.SQL("INSERT INTO {} (trade_date,stock_code,close) VALUES ('20261130','000001',99)").format(
-                sql.Identifier(source, "market_data_daily")
-            )
-        )
-    window.update(expected_signal_date="2026-12-01", prediction_target_date="2026-12-02")
-    with pytest.raises(publication.PublicationError, match="ambiguous_legacy_market_price_dates"):
+    # A published day, including a same-day factor upgrade, never contacts the market endpoints again.
+    assert fetched_days == ["2026-11-27", "2026-11-30", "2026-11-30"]
+    window.update(expected_signal_date="2026-11-27", prediction_target_date="2026-11-30")
+    with pytest.raises(publication.PublicationError, match="publication_date_would_regress"):
         publication.publish()
     with get_connection(scoped=False) as conn:
         assert str(published_generation(conn)["signal_date"]) == "2026-11-30"

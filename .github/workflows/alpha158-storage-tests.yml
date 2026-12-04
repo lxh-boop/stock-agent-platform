@@ -42,7 +42,10 @@ jobs:
           tests/unit/test_alpha158_storage.py
           tests/unit/test_alpha158_quote_window.py
           tests/unit/test_tushare_monthly_cache.py
+          tests/unit/test_latest_market_day_download.py
           tests/unit/test_shared_market_coverage.py
           tests/integration/test_alpha158_postgres.py
           tests/integration/test_alpha158_incremental_publication.py
+          tests/integration/test_daily_quote_store.py
+          tests/integration/test_ranking_raw_store.py
           tests/integration/test_shared_market_publication.py

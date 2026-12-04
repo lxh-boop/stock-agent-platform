@@ -106,11 +106,10 @@ def select_feature_columns(schema_columns: Iterable[str]) -> tuple[list[str], li
 
 
 def load_tushare_labels(path: Path) -> pd.DataFrame:
-    labels = pd.read_csv(
-        path,
-        dtype={"ts_code": str, "trade_date": str},
-        usecols=["ts_code", "trade_date", "close"],
-    )
+    from core.tushare_cache import read_partition_window, uses_partitions
+
+    read = read_partition_window if uses_partitions(path) else pd.read_csv
+    labels = read(path, dtype={"ts_code": str, "trade_date": str}, usecols=["ts_code", "trade_date", "close"])
     labels["code"] = labels["ts_code"].str.split(".").str[0].str.zfill(6)
     labels["date"] = pd.to_datetime(
         labels["trade_date"], format="%Y%m%d", errors="coerce"

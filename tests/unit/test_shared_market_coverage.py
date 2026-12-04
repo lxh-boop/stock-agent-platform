@@ -1,22 +1,25 @@
 import pandas as pd
 import pytest
 
-from application.shared_market_publication import PublicationError, _verify_traded_universe
+from ranking_runtime.daily_market_inputs import _quotes_for_day
 from ranking_runtime.tushare_features import _fetch_missing_dates
 
 
 def test_provider_omission_of_one_traded_stock_and_stale_cached_quote_are_rejected():
     target = "20261127"
     pool = {"000001", "000002", "000003"}  # third stock is suspended
-    verified = {"000001", "000002"}
-    basics = pd.DataFrame(
-        {"ts_code": ["000001.SZ", "000002.SZ", "600999.SH"], "trade_date": [target] * 3, "close": [10, 15, 11]}
-    )
-    assert _verify_traded_universe(pool, target, basics, verified, verified) == verified
-    with pytest.raises(PublicationError, match="incomplete_target_price_universe"):
-        _verify_traded_universe(pool, target, basics, {"000001"}, verified)
-    with pytest.raises(PublicationError, match="incomplete_target_price_universe"):
-        _verify_traded_universe(pool, target, basics, verified, pool)
+    basics = pd.DataFrame({"ts_code": ["000001.SZ", "000002.SZ"], "close": [10, 15]})
+
+    class MissingStock:
+        def __getattr__(self, _endpoint):
+            def fetch(trade_date, fields):
+                assert trade_date == target
+                row = dict.fromkeys(fields.split(","), 1.0)
+                return pd.DataFrame([{**row, "ts_code": "000001.SZ", "trade_date": target}])
+            return fetch
+
+    with pytest.raises(ValueError, match="incomplete_target_price_universe"):
+        _quotes_for_day(MissingStock(), target, pool, basics, basics)
 
 
 def test_target_date_with_missing_stock_is_fetched_again(tmp_path):

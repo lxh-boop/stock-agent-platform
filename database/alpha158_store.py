@@ -40,7 +40,13 @@ class Alpha158Store:
         schema = conn.execute('SELECT current_schema() AS name').fetchone()['name']
         if schema != user_schema(current_owner()):
             raise ValueError('alpha158_user_schema_required')
-        # 使用完全限定表名，不能因 search_path 缺表而借用公共数据。
+        return Alpha158Store.ensure_source_tables(conn, schema)
+
+    @staticmethod
+    def ensure_source_tables(conn, schema):
+        from psycopg import sql
+        from core.market_scope import validate_source_schema
+        validate_source_schema(schema)
         table = sql.Identifier(schema, 'alpha158_daily')
         state = sql.Identifier(schema, 'alpha158_state')
         conn.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', ('alpha158:' + schema,))
@@ -203,7 +209,8 @@ class _Writer:
                                     (self.version, self.as_of)).fetchone()['n']
         if not present:
             raise RuntimeError('alpha158_target_date_missing_no_prune')
-        deleted = self.conn.execute(sql.SQL('DELETE FROM {} WHERE trade_date < %s').format(self.table), (self.cutoff,)).rowcount
+        deleted = self.conn.execute(sql.SQL('DELETE FROM {} WHERE trade_date < %s').format(self.table),
+                                    (self.cutoff,)).rowcount
         self.conn.execute(sql.SQL('''INSERT INTO {} (feature_version,latest_signal_date,retention_cutoff,feature_names,rows_written,rows_deleted)
             VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (feature_version) DO UPDATE SET
             latest_signal_date=EXCLUDED.latest_signal_date, retention_cutoff=EXCLUDED.retention_cutoff,

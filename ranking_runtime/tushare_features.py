@@ -35,6 +35,50 @@ INDEX_FIELDS = "ts_code,trade_date,close,open,high,low,pre_close,change,pct_chg,
 INDEX_REQUEST_DAYS = 250
 
 
+def fetch_target_feature_inputs(pro, target: str, universe: set[str]):
+    """Fetch a single model input cross-section. No endpoint may return another day."""
+    keys = ["ts_code", "trade_date"]
+
+    def request(name, *, optional=False, stock_filter=None, **kwargs):
+        try:
+            response = getattr(pro, name)(**kwargs)
+        except Exception as error:
+            category = _request_error_category(error)
+            if optional and category == "permission_denied":
+                return pd.DataFrame()
+            raise RuntimeError(f"target_input_request_failed:{name}:{category}") from None
+        frame = pd.DataFrame(response)
+        if frame.empty:
+            if optional:
+                return frame
+            raise ValueError(f"empty_target_input:{name}")
+        if kwargs.get("fields") and not set(kwargs["fields"].split(",")) <= set(frame):
+            raise ValueError(f"incomplete_target_columns:{name}")
+        if "trade_date" not in frame or set(frame["trade_date"].astype(str)) != {target}:
+            raise ValueError(f"unexpected_target_input_date:{name}")
+        frame = frame.assign(trade_date=target)
+        if stock_filter is not None:
+            if "ts_code" not in frame:
+                raise ValueError(f"missing_target_stock_code:{name}")
+            frame = frame.loc[frame["ts_code"].isin(stock_filter)].copy()
+        if frame.duplicated(keys if "ts_code" in frame else ["trade_date"]).any():
+            raise ValueError(f"duplicate_target_input:{name}")
+        return frame
+
+    basic = request("daily_basic", trade_date=target, fields=DAILY_BASIC_FIELDS, stock_filter=universe)
+    flow = request("moneyflow", trade_date=target, fields=MONEYFLOW_FIELDS, stock_filter=universe)
+    indices = []
+    for code in INDEX_CODES:
+        index = request("index_daily", ts_code=code, start_date=target, end_date=target, fields=INDEX_FIELDS)
+        if len(index) != 1 or index["ts_code"].iloc[0] != code:
+            raise ValueError(f"incomplete_target_index:{code}")
+        indices.append(index)
+    margin = request("margin_detail", trade_date=target, fields=MARGIN_FIELDS, stock_filter=universe, optional=True)
+    north = request("moneyflow_hsgt", trade_date=target, optional=True)
+    return {"daily_basic": basic, "moneyflow": flow, "index_daily": pd.concat(indices, ignore_index=True),
+            "margin_detail": margin, "moneyflow_hsgt": north}
+
+
 def _request_error_category(error: Exception) -> str:
     """Only fixed categories leave this module; provider messages may contain secrets."""
     text = str(error).lower()

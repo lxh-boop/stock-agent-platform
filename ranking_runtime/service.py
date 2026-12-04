@@ -10,6 +10,7 @@ from confidence_scoring import add_confidence_scores
 from config import ACTIVE_RANKING_FEATURE_DIR
 from core.market_release import ranking_feature_directory
 from database.ranking_factor_store import RankingFactorStore, open_ranking_factor_store
+from database.ranking_raw_store import RankingRawStore
 from ranking_schema import normalize_ranking_columns, validate_ranking_schema
 from risk_scoring import add_risk_scores
 from stock_ranker.registered_ensemble import RegisteredRankEnsemble
@@ -172,7 +173,8 @@ def prepare_active_ranking_factors(
     """Calculate the signal day's model factors during the data update, before inference."""
     _, manifest, ensemble = _registered_model(manifest_path, model_dir)
     panel, features, audit = build_tushare_panel(
-        ranking_feature_directory(feature_dir),
+        feature_dir,
+        raw_source=RankingRawStore(store.conn, store.schema),
         start_date=signal_date,
         end_date=signal_date,
         required_features=ensemble.required_features,
