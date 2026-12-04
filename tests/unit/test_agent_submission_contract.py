@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, create_autospec
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
@@ -73,31 +73,36 @@ def test_legacy_agent_positional_query_is_rejected_before_submission(agent_reque
     settings.assert_not_called()
 
 
-def test_accepted_request_binds_to_agent_service_query(agent_request, task_client, monkeypatch):
+@pytest.mark.parametrize("has_message_id", [True, False])
+def test_accepted_request_binds_to_agent_service_query(agent_request, task_client, monkeypatch, has_message_id):
+    from agent_graph import service as engine
     from application import agent_service
     from server.task_runtime.handlers import execute_task
 
     client, submit, _ = task_client
+    if not has_message_id:
+        agent_request["metadata"].pop("user_message_id")
     response = client.post("/api/v1/tasks", json=agent_request)
     assert response.status_code == 200
     submitted = submit.call_args.kwargs
-    # Autospec enforces the real run signature without constructing its repository.
-    service = create_autospec(agent_service.AgentApplicationService, instance=True)
-    service.run.return_value = {"success": True, "answer": "离线契约验证"}
-    service_factory = Mock(return_value=service)
-    monkeypatch.setattr(agent_service, "AgentApplicationService", service_factory)
+    monkeypatch.setattr(agent_service.AgentApplicationService, "__post_init__", lambda self: None)
+    run = Mock(return_value={"success": True, "answer": "离线契约验证"})
+    monkeypatch.setattr(engine, "run_langgraph_agent_request", run)
 
     result = execute_task(
         submitted["task_type"],
         {"args": submitted["args"], "kwargs": submitted["kwargs"]},
+        metadata=submitted["metadata"],
         emit=Mock(),
         is_cancelled=lambda: False,
         secrets=submitted["secrets"],
     )
 
-    assert result == service.run.return_value
-    service_factory.assert_called_once_with(None)
-    service.run.assert_called_once_with(**submitted["kwargs"], llm_settings=None)
+    assert result == run.return_value
+    options = dict(submitted["kwargs"])
+    query = options.pop("query")
+    run.assert_called_once_with(query, **options, db_path=None, llm_settings=None,
+                                before_message_id=agent_request["metadata"].get("user_message_id", ""))
 
 
 def test_agent_resume_cannot_bypass_approval_endpoint(agent_request, task_client):

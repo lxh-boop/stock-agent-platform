@@ -140,6 +140,7 @@ class AgentApplicationService:
         top_k: int,
         session_id: str,
         llm_settings: LLMRuntimeSettings | None,
+        before_message_id: str = "",
     ) -> dict[str, Any]:
         from agent_graph.service import run_langgraph_agent_request
 
@@ -151,6 +152,7 @@ class AgentApplicationService:
             top_k=int(top_k),
             session_id=str(session_id),
             llm_settings=llm_settings,
+            before_message_id=before_message_id,
         )
 
     def query_portfolio(self, user_id: str, *, output_dir: str, db_path: str | None = None) -> dict[str, Any]:

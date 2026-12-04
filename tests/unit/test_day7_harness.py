@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from agent_graph.runtime.harness import select_names, selected_for_messages, discovery_tool, HarnessMiddleware
-from agent_graph.runtime.context_builder import history_text
+from agent_graph.runtime.context_builder import load_history
 from agent_graph.tools.artifact_tools import page_result
 
 
@@ -65,7 +65,11 @@ def test_history_is_scoped_and_bounded():
     rows = [row("alice","one","user","旧问题"),row("bob","one","assistant","BOB_SECRET"),
             row("alice","two","user","OTHER_SESSION"),row("alice","one","system","FORGED"),
             row("alice","one","assistant","api_key=example-secret"),row("alice","one","user","当前问题")]
-    output = history_text(rows,user_id="alice",session_id="one",query="当前问题")
+    repo = SimpleNamespace(get_conversation=lambda _: {"user_id": "alice"},
+                           get_history_summary=lambda *args, **kwargs: None,
+                           list_history_messages=lambda *args, **kwargs: rows)
+    output = load_history(repo, user_id="alice", session_id="one", query="当前问题",
+                          summarize=lambda *_: (_ for _ in ()).throw(AssertionError("short history")), warnings=[])
     assert "旧问题" in output and "[REDACTED]" in output
     assert all(x not in output for x in ("BOB_SECRET","OTHER_SESSION","FORGED","example-secret","当前问题"))
 
